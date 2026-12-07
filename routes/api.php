@@ -18,6 +18,7 @@ use App\Http\Controllers\Api\EnrollmentController;
 use App\Http\Controllers\Api\GradeController;
 use App\Http\Controllers\Api\GradeSectionController;
 use App\Http\Controllers\Api\GuardianController;
+use App\Http\Controllers\Api\GuardianStudentController;
 use App\Http\Controllers\Api\InstitutionalUserController;
 use App\Http\Controllers\Api\InstitutionSettingController;
 use App\Http\Controllers\Api\PositionController;
@@ -39,6 +40,10 @@ Route::prefix('auth')->group(function () {
 });
 
 Route::middleware(['auth:api', 'account.active'])->group(function () {
+    Route::get('guardian/students', [GuardianStudentController::class, 'index']);
+    Route::get('guardian/students/{student}', [GuardianStudentController::class, 'show'])
+        ->whereNumber('student');
+
     Route::get(
         'institution-settings',
         [InstitutionSettingController::class, 'show']
