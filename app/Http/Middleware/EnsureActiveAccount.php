@@ -29,7 +29,7 @@ class EnsureActiveAccount
             $payload = $guard->payload();
             $id = $payload->get('guardian_sid');
             if ($id !== null) {
-                abort_unless($request->is('api/auth/me', 'api/guardian/students', 'api/guardian/students/*'), 403);
+                abort_unless($request->is('api/auth/me', 'api/guardian/students', 'api/guardian/students/*', 'api/guardian/push-device'), 403);
                 $person = $user->person;
                 $guardian = $person?->guardian;
                 abort_unless($person?->is_active && $guardian?->is_active, 403);

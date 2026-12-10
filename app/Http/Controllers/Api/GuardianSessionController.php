@@ -22,6 +22,7 @@ class GuardianSessionController extends Controller
         $data = $request->validate([
             'email' => ['required', 'email'],
             'password' => ['required', 'string'],
+            'installation_key' => ['sometimes', 'required', 'string', 'regex:/^[a-f0-9]{64}$/D'],
         ]);
         $user = User::where('email', $data['email'])->first();
         if (!$user?->is_active || !Hash::check($data['password'], $user->password)) {
@@ -32,18 +33,24 @@ class GuardianSessionController extends Controller
         $guardian = $person?->guardian;
         abort_unless($person?->is_active && $guardian?->is_active, 403);
 
-        return DB::transaction(function () use ($user, $guardian) {
+        $installation = isset($data['installation_key']) ? hash('sha256', $data['installation_key']) : null;
+
+        return DB::transaction(function () use ($user, $guardian, $installation) {
+            if ($installation !== null) {
+                DB::table('guardian_sessions')->where('installation_hash', $installation)->delete();
+            }
             $id = (string) Str::uuid();
             DB::table('guardian_sessions')->insert([
                 'id' => $id,
                 'user_id' => $user->id,
                 'guardian_id' => $guardian->id,
                 'generation' => 1,
+                'installation_hash' => $installation,
                 'expires_at' => now()->addMinutes(max(1, (int) config('jwt.refresh_ttl', 20160))),
             ]);
 
             return $this->issue($user, $id, 1);
-        });
+        }, 3);
     }
 
     public function refresh(Request $request): JsonResponse

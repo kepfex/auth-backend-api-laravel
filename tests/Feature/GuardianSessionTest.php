@@ -107,4 +107,66 @@ class GuardianSessionTest extends TestCase
         $this->getJson('/api/auth/me', $this->bearer($jwt))->assertOk();
         $this->assertDatabaseCount('guardian_sessions', 0);
     }
+
+    private const DEVICE = '/api/guardian/push-device';
+
+    private function loginInstallation(string $key, ?User $user = null): array
+    {
+        return $this->postJson(self::BASE.'login', [
+            'email' => ($user ?? $this->user)->email, 'password' => 'password', 'installation_key' => $key,
+        ])->assertOk()->json();
+    }
+
+    public function test_register_rotate_and_unlink_a_device(): void
+    {
+        $pair = $this->loginInstallation(str_repeat('a', 64));
+        foreach (['first', 'first', 'second'] as $token) {
+            $this->putJson(self::DEVICE, ['fcm_token' => $token], $this->bearer($pair['token']))
+                ->assertOk()->assertJsonPath('registered', true);
+        }
+        $this->assertDatabaseCount('guardian_push_devices', 1);
+        $row = DB::table('guardian_push_devices')->first();
+        $this->assertSame(hash('sha256', 'second'), $row->token_hash);
+        $this->assertSame('second', \Illuminate\Support\Facades\Crypt::decryptString($row->fcm_token));
+        $rotated = $this->postJson(self::BASE.'refresh', [], $this->bearer($pair['refresh_token']))->assertOk()->json();
+        $this->deleteJson(self::DEVICE, [], $this->bearer($pair['token']))->assertUnauthorized();
+        $this->deleteJson(self::DEVICE, [], $this->bearer($rotated['token']))->assertOk();
+        $this->assertDatabaseCount('guardian_push_devices', 0);
+    }
+
+    public function test_switching_family_preserves_other_phone_and_ignores_late_logout(): void
+    {
+        $key = str_repeat('b', 64);
+        $a = $this->loginInstallation($key);
+        $otherPhone = $this->loginInstallation(str_repeat('c', 64));
+        $this->putJson(self::DEVICE, ['fcm_token'=>'redmi'], $this->bearer($a['token']))->assertOk();
+        $this->putJson(self::DEVICE, ['fcm_token'=>'other'], $this->bearer($otherPhone['token']))->assertOk();
+        $person = Person::create(['document_type'=>'DNI','document_number'=>'10000002',
+            'first_names'=>'Prueba','paternal_surname'=>'Dos','maternal_surname'=>'Tres','is_active'=>true]);
+        Guardian::create(['person_id'=>$person->id,'guardian_code'=>'P2600002','is_active'=>true]);
+        $secondUser = User::factory()->create(['person_id'=>$person->id]);
+        $b = $this->loginInstallation($key, $secondUser);
+        $this->assertDatabaseCount('guardian_push_devices', 1);
+        $this->putJson(self::DEVICE, ['fcm_token'=>'redmi'], $this->bearer($b['token']))->assertOk();
+        $this->putJson(self::DEVICE, ['fcm_token'=>'late'], $this->bearer($a['token']))->assertUnauthorized();
+        $this->postJson(self::BASE.'logout', [], $this->bearer($a['refresh_token']))->assertOk();
+        $this->assertDatabaseCount('guardian_push_devices', 2);
+        $this->postJson(self::BASE.'logout', [], $this->bearer($b['refresh_token']))->assertOk();
+        $this->assertDatabaseCount('guardian_push_devices', 1);
+        $this->assertDatabaseHas('guardian_push_devices', ['token_hash'=>hash('sha256','other')]);
+    }
+
+    public function test_registration_requires_an_active_mobile_session_and_signed_in_owner(): void
+    {
+        $this->putJson(self::DEVICE, ['fcm_token'=>'x'])->assertUnauthorized();
+        $web = $this->postJson('/api/auth/login',['email'=>$this->user->email,'password'=>'password'])->json('token');
+        $this->putJson(self::DEVICE,['fcm_token'=>'x'],$this->bearer($web))->assertForbidden();
+        $legacy = $this->login();
+        $this->putJson(self::DEVICE,['fcm_token'=>'x'],$this->bearer($legacy['token']))->assertStatus(412);
+        $mobile = $this->loginInstallation(str_repeat('d',64));
+        $this->putJson(self::DEVICE,['fcm_token'=>'x','guardian_id'=>2],$this->bearer($mobile['token']))->assertUnprocessable();
+        Guardian::query()->update(['is_active'=>false]);
+        $this->putJson(self::DEVICE,['fcm_token'=>'x'],$this->bearer($mobile['token']))->assertForbidden();
+        $this->assertDatabaseCount('guardian_push_devices',0);
+    }
 }

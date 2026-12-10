@@ -19,6 +19,7 @@ use App\Http\Controllers\Api\GradeController;
 use App\Http\Controllers\Api\GradeSectionController;
 use App\Http\Controllers\Api\GuardianController;
 use App\Http\Controllers\Api\GuardianSessionController;
+use App\Http\Controllers\Api\GuardianPushDeviceController;
 use App\Http\Controllers\Api\GuardianStudentController;
 use App\Http\Controllers\Api\InstitutionalUserController;
 use App\Http\Controllers\Api\InstitutionSettingController;
@@ -47,6 +48,8 @@ Route::prefix('auth')->group(function () {
 });
 
 Route::middleware(['auth:api', 'account.active'])->group(function () {
+    Route::put('guardian/push-device', [GuardianPushDeviceController::class, 'store']);
+    Route::delete('guardian/push-device', [GuardianPushDeviceController::class, 'destroy']);
     Route::get('guardian/students', [GuardianStudentController::class, 'index']);
     Route::get('guardian/students/{student}', [GuardianStudentController::class, 'show'])
         ->whereNumber('student');
