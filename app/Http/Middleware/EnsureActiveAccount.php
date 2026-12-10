@@ -3,6 +3,9 @@
 namespace App\Http\Middleware;
 
 use Closure;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
+use Tymon\JWTAuth\JWTGuard;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -18,6 +21,28 @@ class EnsureActiveAccount
 
         if (!$user->is_active) {
             return response()->json(['message' => 'La cuenta está deshabilitada.'], 403);
+        }
+
+        /** @var JWTGuard $guard */
+        $guard = Auth::guard('api');
+        if ($guard->getToken()) {
+            $payload = $guard->payload();
+            $id = $payload->get('guardian_sid');
+            if ($id !== null) {
+                abort_unless($request->is('api/auth/me', 'api/guardian/students', 'api/guardian/students/*'), 403);
+                $person = $user->person;
+                $guardian = $person?->guardian;
+                abort_unless($person?->is_active && $guardian?->is_active, 403);
+
+                $valid = DB::table('guardian_sessions')
+                    ->where('id', $id)
+                    ->where('user_id', $user->id)
+                    ->where('guardian_id', $guardian->id)
+                    ->where('generation', $payload->get('generation'))
+                    ->where('expires_at', '>', now())
+                    ->exists();
+                abort_unless($valid, 401);
+            }
         }
 
         return $next($request);

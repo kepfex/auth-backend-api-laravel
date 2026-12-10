@@ -18,6 +18,7 @@ use App\Http\Controllers\Api\EnrollmentController;
 use App\Http\Controllers\Api\GradeController;
 use App\Http\Controllers\Api\GradeSectionController;
 use App\Http\Controllers\Api\GuardianController;
+use App\Http\Controllers\Api\GuardianSessionController;
 use App\Http\Controllers\Api\GuardianStudentController;
 use App\Http\Controllers\Api\InstitutionalUserController;
 use App\Http\Controllers\Api\InstitutionSettingController;
@@ -28,6 +29,12 @@ use App\Http\Controllers\Api\QrCardController;
 use App\Http\Controllers\Api\StudentController;
 use App\Http\Controllers\Api\StudentGuardianController;
 use Illuminate\Support\Facades\Route;
+
+Route::prefix('mobile/auth')->controller(GuardianSessionController::class)->group(function () {
+    Route::post('login', 'login')->middleware('throttle:30,1');
+    Route::post('refresh', 'refresh')->middleware('throttle:120,1');
+    Route::post('logout', 'logout')->middleware('throttle:120,1');
+});
 
 Route::prefix('auth')->group(function () {
     Route::post('login', [AuthController::class, 'login']);
