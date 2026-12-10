@@ -14,6 +14,8 @@ return [
     |
     */
 
+    'fcm' => ['credentials' => env('FCM_CREDENTIALS')],
+
     'postmark' => [
         'key' => env('POSTMARK_API_KEY'),
     ],
