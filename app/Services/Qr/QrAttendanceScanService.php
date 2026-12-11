@@ -3,6 +3,8 @@
 namespace App\Services\Qr;
 
 use App\Enums\QrScanResult;
+use App\Jobs\SendAttendancePush;
+use App\Services\Push\GuardianPushSender;
 use App\Models\AttendanceDay;
 use App\Models\Enrollment;
 use App\Models\QrCard;
@@ -22,6 +24,7 @@ class QrAttendanceScanService
         private readonly AttendanceScheduleEventResolver $eventResolver,
         private readonly AttendanceRegistrationService $registrationService,
         private readonly QrScanLogger $scanLogger,
+        private readonly GuardianPushSender $pushSender,
     ) {}
 
     public function process(
@@ -364,6 +367,13 @@ class QrAttendanceScanService
                 | Scan aceptado
                 |--------------------------------------------------------------------------
                 */
+
+                $devices = $this->pushSender->attendanceDevices($enrollment->student_id)
+                    ->get(['s.id as session_id', 'g.id as guardian_id']);
+
+                foreach ($devices as $device) {
+                    SendAttendancePush::dispatch($registration->attendanceMark->id, $device->session_id, $device->guardian_id);
+                }
 
                 return $this
                     ->scanLogger

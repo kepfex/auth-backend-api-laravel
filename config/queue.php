@@ -31,6 +31,16 @@ return [
 
     'connections' => [
 
+        // Store pending QR notices in the same transaction and database as the scan.
+        'attendance' => [
+            'driver' => 'database',
+            'connection' => null,
+            'table' => 'jobs',
+            'queue' => 'attendance',
+            'retry_after' => 90,
+            'after_commit' => false,
+        ],
+
         'sync' => [
             'driver' => 'sync',
         ],
