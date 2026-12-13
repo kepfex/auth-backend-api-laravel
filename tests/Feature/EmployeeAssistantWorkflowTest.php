@@ -25,7 +25,8 @@ class EmployeeAssistantWorkflowTest extends TestCase
         parent::setUp();
 
         $this->travelTo(Carbon::parse('2026-10-25 10:00:00'));
-        $this->actingAs(User::factory()->create(), 'api');
+        $this->seed(\Database\Seeders\RolePermissionSeeder::class);
+        $this->actingAs(User::factory()->create()->assignRole('administrador'), 'api');
 
         $this->assistantPosition = Position::create([
             'code' => 'AUXILIAR_EDUCACION',

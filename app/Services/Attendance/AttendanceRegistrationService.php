@@ -9,6 +9,7 @@ use App\Models\AttendanceScheduleEvent;
 use App\Models\Enrollment;
 use App\Models\QrCard;
 use App\Models\User;
+use App\Services\Auth\AssistantAccess;
 use Carbon\CarbonInterface;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -131,6 +132,12 @@ class AttendanceRegistrationService
                     ->findOrFail(
                         $enrollment->id
                     );
+
+                if ($source === AttendanceMarkSource::Manual) {
+                    abort_unless($recordedBy?->can('asistencia.registrar_manual'), 403);
+                    app(AssistantAccess::class)->classrooms($recordedBy, $recordedAt->toDateString())
+                        ->findOrFail($lockedEnrollment->grade_section_id);
+                }
 
                 /*
                 |--------------------------------------------------------------------------

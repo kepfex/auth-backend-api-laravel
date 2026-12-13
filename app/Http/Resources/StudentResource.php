@@ -14,6 +14,14 @@ class StudentResource extends JsonResource
      */
     public function toArray(Request $request): array
     {
+        if ($request->is('api/attendance-days*', 'api/attendance-marks/manual') && !$request->user('api')->can('estudiantes.ver')) {
+            return [
+                'id' => $this->id,
+                'student_code' => $this->student_code,
+                'person' => $this->person?->only(['first_names', 'paternal_surname', 'maternal_surname']),
+            ];
+        }
+
         return [
             'id' => $this->id,
             'person_id' => $this->person_id,

@@ -68,6 +68,8 @@ class GuardianStudentApiTest extends TestCase
         $this->student($other, '20000003', 'S2600003');
         $this->signIn($guardian);
 
+        $this->getJson('/api/students')->assertForbidden();
+        $this->getJson('/api/students/'.$first->id)->assertForbidden();
         $this->getJson(self::URL.'?guardian_id='.$other->id)->assertOk()
             ->assertJsonCount(2, 'data')
             ->assertJsonPath('data.0.id', $first->id)

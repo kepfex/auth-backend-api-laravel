@@ -30,7 +30,8 @@ class AssistantAssignmentApiTest extends TestCase
         // Fecha fija para que los tests sean reproducibles.
         $this->travelTo(Carbon::parse('2026-10-25 10:00:00'));
 
-        $this->actingAs(User::factory()->create(), 'api');
+        $this->seed(\Database\Seeders\RolePermissionSeeder::class);
+        $this->actingAs(User::factory()->create()->assignRole('administrador'), 'api');
 
         $person = Person::create([
             'document_type' => 'DNI',
@@ -396,5 +397,71 @@ class AssistantAssignmentApiTest extends TestCase
         )
             ->assertUnprocessable()
             ->assertJsonValidationErrors('educational_level_id');
+    }
+
+    public function test_assistant_is_limited_to_assigned_classrooms_and_dates(): void
+    {
+        $this->createAssignment();
+        $user = User::factory()->create(['person_id' => $this->employee->person_id])
+            ->assignRole('auxiliar');
+        $this->actingAs($user, 'api');
+        $this->getJson('/api/students')->assertForbidden();
+        $this->getJson('/api/assistant/classrooms')->assertOk()->assertJsonCount(1, 'data');
+        $other = $this->classroom->replicate();
+        $other->section_id = Section::create(['name' => 'B'])->id;
+        $other->save();
+        $this->getJson("/api/assistant/classrooms/{$other->id}/students")->assertNotFound();
+
+        $schedule = \App\Models\AttendanceSchedule::create([
+            'academic_year_id' => $this->classroom->academic_year_id,
+            'educational_level_id' => $this->classroom->grade->educational_level_id,
+            'name' => 'Regular', 'valid_from' => '2026-03-01', 'valid_until' => '2026-12-31',
+            'schedule_type' => 'regular', 'is_active' => true,
+        ]);
+        $event = $schedule->events()->create([
+            'day_of_week' => 1, 'sequence' => 1, 'event_type' => 'entry', 'expected_time' => '08:00:00',
+        ]);
+        foreach ([$this->classroom, $other] as $index => $room) {
+            $person = $this->employee->person->replicate();
+            $person->document_number = '2000000'.$index;
+            $person->save();
+            $student = $person->student()->create(['student_code' => 'S260000'.$index]);
+            $enrollment = $room->enrollments()->create([
+                'student_id' => $student->id, 'academic_year_id' => $room->academic_year_id,
+                'enrollment_date' => '2026-03-01',
+            ]);
+            foreach (['2026-03-15', '2026-03-16', '2026-12-18', '2026-12-19'] as $date) {
+                $day = $enrollment->attendanceDays()->create([
+                    'date' => $date, 'attendance_schedule_id' => $schedule->id,
+                ]);
+                $allowed = $index === 0 && in_array($date, ['2026-03-16', '2026-12-18']);
+                $this->getJson('/api/attendance-days/'.$day->id)->assertStatus($allowed ? 200 : 404);
+            }
+        }
+        $this->getJson("/api/assistant/classrooms/{$this->classroom->id}/students")
+            ->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.student_code', 'S2600000');
+        $this->getJson('/api/attendance-days')->assertOk()->assertJsonCount(2, 'data')
+            ->assertJsonMissingPath('data.0.enrollment.student.person.document_number');
+        $this->postJson('/api/attendance-marks/manual', [
+            'enrollment_id' => $enrollment->id, 'attendance_schedule_event_id' => $event->id,
+            'recorded_at' => '2026-10-26 08:00:00',
+        ])->assertNotFound();
+        $this->postJson('/api/attendance-justifications', [
+            'attendance_day_id' => $day->id, 'reason' => 'Justificación de prueba',
+        ])->assertNotFound();
+        $this->getJson('/api/attendance-justifications')->assertOk()->assertJsonCount(0, 'data');
+        $ownDay = \App\Models\AttendanceDay::whereDate('date', '2026-03-16')->orderBy('id')->firstOrFail();
+        $ownDay->update(['status' => 'absent']);
+        $justification = $this->postJson('/api/attendance-justifications', [
+            'attendance_day_id' => $ownDay->id, 'reason' => 'Justificación de asistencia',
+        ])->assertCreated()->json('data.id');
+        $this->getJson('/api/attendance-justifications/'.$justification)->assertOk();
+        $this->patchJson("/api/attendance-justifications/$justification/review")->assertForbidden();
+        $this->postJson('/api/attendance-marks/manual', [
+            'enrollment_id' => $ownDay->enrollment_id, 'attendance_schedule_event_id' => $event->id,
+            'recorded_at' => '2026-10-19 08:00:00',
+        ])->assertCreated()->assertJsonMissingPath('data.enrollment.student.person.document_number');
+        $this->employee->positions()->detach();
+        $this->getJson('/api/assistant/classrooms')->assertForbidden();
     }
 }

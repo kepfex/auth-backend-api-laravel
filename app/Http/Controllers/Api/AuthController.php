@@ -49,6 +49,7 @@ class AuthController extends Controller
         return response()->json([
             ...$user->toArray(),
             'available_profiles' => $profiles->forUser($user),
+            ...$this->access($user),
         ]);
     }
 
@@ -76,6 +77,18 @@ class AuthController extends Controller
         return $this->respondWithToken($token, $profiles);
     }
 
+    private function access(\App\Models\User $user): array
+    {
+        if (request()->attributes->get('guardian_session')) {
+            return ['roles' => [], 'permissions' => []];
+        }
+
+        return [
+            'roles' => $user->getRoleNames()->values(),
+            'permissions' => $user->getAllPermissions()->pluck('name')->sort()->values(),
+        ];
+    }
+
     // Respuesta unificada: token + user + año académico activo
     protected function respondWithToken(string $token, AvailableProfilesService $profiles, int $status = 200)
     {
@@ -88,6 +101,7 @@ class AuthController extends Controller
             'expires_in' => Auth::factory()->getTTL() * 60,
             'user'       => Auth::guard('api')->user(),
             'available_profiles' => $profiles->forUser(Auth::guard('api')->user()),
+            ...$this->access(Auth::guard('api')->user()),
             'academic_year' => $academicYear
                 ? new AcademicYearResource($academicYear)
                 : null,

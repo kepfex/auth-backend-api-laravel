@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\Api\AcademicYearController;
 use App\Http\Controllers\Api\AssistantAssignmentController;
+use App\Http\Controllers\Api\AssistantClassroomController;
 use App\Http\Controllers\Api\AttendanceCalendarExceptionController;
 use App\Http\Controllers\Api\AttendanceDayController;
 use App\Http\Controllers\Api\AttendanceJustificationController;
@@ -54,16 +55,11 @@ Route::middleware(['auth:api', 'account.active'])->group(function () {
     Route::get('guardian/students/{student}', [GuardianStudentController::class, 'show'])
         ->whereNumber('student');
 
-    Route::get(
-        'institution-settings',
-        [InstitutionSettingController::class, 'show']
-    );
-
-    Route::put(
-        'institution-settings',
-        [InstitutionSettingController::class, 'update']
-    );
-    Route::prefix('catalogs')->group(function () {
+    Route::get('institution-settings', [InstitutionSettingController::class, 'show'])
+        ->can('configuracion.ver');
+    Route::put('institution-settings', [InstitutionSettingController::class, 'update'])
+        ->can('configuracion.gestionar');
+    Route::prefix('catalogs')->middleware('can:catalogos.ver')->group(function () {
         Route::get(
             'guardian-relationships',
             [CatalogController::class, 'guardianRelationships']
@@ -113,189 +109,127 @@ Route::middleware(['auth:api', 'account.active'])->group(function () {
         );
     });
 
-    Route::apiResource('academic-years', AcademicYearController::class);
-    Route::apiResource('educational-levels', EducationalLevelController::class);
-    Route::apiResource('grades', GradeController::class);
-    Route::apiResource('positions', PositionController::class);
-    Route::apiResource('sections', SectionController::class);
-    Route::apiResource('grade-sections', GradeSectionController::class);
-    Route::apiResource('persons', PersonController::class);
-    Route::apiResource('students', StudentController::class);
+    Route::apiResource('academic-years', AcademicYearController::class)
+        ->only(['index', 'show'])->middleware('can:configuracion.ver');
+    Route::apiResource('academic-years', AcademicYearController::class)
+        ->only(['store', 'update', 'destroy'])->middleware('can:configuracion.gestionar');
 
-    // Apoderados
+    Route::apiResource('educational-levels', EducationalLevelController::class)
+        ->only(['index', 'show'])->middleware('can:configuracion.ver');
+    Route::apiResource('educational-levels', EducationalLevelController::class)
+        ->only(['store', 'update', 'destroy'])->middleware('can:configuracion.gestionar');
+
+    Route::apiResource('grades', GradeController::class)
+        ->only(['index', 'show'])->middleware('can:configuracion.ver');
+    Route::apiResource('grades', GradeController::class)
+        ->only(['store', 'update', 'destroy'])->middleware('can:configuracion.gestionar');
+
+    Route::apiResource('sections', SectionController::class)
+        ->only(['index', 'show'])->middleware('can:configuracion.ver');
+    Route::apiResource('sections', SectionController::class)
+        ->only(['store', 'update', 'destroy'])->middleware('can:configuracion.gestionar');
+
+    Route::apiResource('grade-sections', GradeSectionController::class)
+        ->only(['index', 'show'])->middleware('can:aulas.ver');
+    Route::apiResource('grade-sections', GradeSectionController::class)
+        ->only(['store', 'update', 'destroy'])->middleware('can:aulas.gestionar');
+
+    Route::apiResource('positions', PositionController::class)
+        ->only(['index', 'show'])->middleware('can:personal.ver');
+    Route::apiResource('positions', PositionController::class)
+        ->only(['store', 'update', 'destroy'])->middleware('can:personal.gestionar');
+
+    Route::apiResource('persons', PersonController::class)
+        ->only(['index', 'show'])->middleware('can:personas.buscar');
+    Route::apiResource('persons', PersonController::class)
+        ->only(['store', 'update', 'destroy'])->middleware('can:personas.gestionar');
+
+    Route::apiResource('students', StudentController::class)
+        ->only(['index', 'show'])->middleware('can:estudiantes.ver');
+    Route::apiResource('students', StudentController::class)
+        ->only(['store'])->middleware('can:estudiantes.crear');
+
+    Route::apiResource('students', StudentController::class)
+        ->only(['update'])->middleware('can:estudiantes.editar');
+    Route::apiResource('students', StudentController::class)
+        ->only(['destroy'])->middleware('can:estudiantes.eliminar');
+
     Route::apiResource('guardians', GuardianController::class)
-        ->only([
-            'store',
-            'show',
-            'update',
-        ]);
+        ->only(['show'])->middleware('can:apoderados.ver');
+    Route::apiResource('guardians', GuardianController::class)
+        ->only(['store', 'update'])->middleware('can:apoderados.gestionar');
 
-    Route::prefix('students/{student}')
-        ->group(function () {
-
-            Route::get(
-                'guardians',
-                [StudentGuardianController::class, 'index']
-            );
-
-            Route::post(
-                'guardians',
-                [StudentGuardianController::class, 'store']
-            );
-
-            Route::patch(
-                'guardians/{studentGuardian}',
-                [StudentGuardianController::class, 'update']
-            );
-
-            Route::delete(
-                'guardians/{studentGuardian}',
-                [StudentGuardianController::class, 'destroy']
-            );
+    Route::prefix('students/{student}')->group(function () {
+        Route::get('guardians', [StudentGuardianController::class, 'index'])->can('apoderados.ver');
+        Route::middleware('can:apoderados.gestionar')->group(function () {
+            Route::post('guardians', [StudentGuardianController::class, 'store']);
+            Route::patch('guardians/{studentGuardian}', [StudentGuardianController::class, 'update']);
+            Route::delete('guardians/{studentGuardian}', [StudentGuardianController::class, 'destroy']);
         });
+        Route::get('enrollments', [EnrollmentController::class, 'studentHistory'])->can('matriculas.ver');
+        Route::get('qr-card', [QrCardController::class, 'current'])->can('credenciales.ver');
+        Route::patch('qr-card/status', [QrCardController::class, 'updateStatus'])->can('credenciales.estado');
+    });
+    Route::get('credential-print/students', [CredentialPrintController::class, 'index'])
+        ->can('credenciales.imprimir');
 
-    // Gestión de empleados
     Route::apiResource('employees', EmployeeController::class)
-        ->only([
-            'index',
-            'store',
-            'show',
-        ]);
+        ->only(['index', 'show'])->middleware('can:personal.ver');
+    Route::apiResource('employees', EmployeeController::class)
+        ->only(['store'])->middleware('can:personal.gestionar');
 
-    // Actualizar cargos institucionales.
-    Route::put(
-        'employees/{employee}/positions',
-        [EmployeePositionController::class, 'update']
-    );
+    Route::put('employees/{employee}/positions', [EmployeePositionController::class, 'update'])
+        ->can('personal.gestionar');
+    Route::patch('employees/{employee}/status', [EmployeeController::class, 'updateStatus'])
+        ->can('personal.gestionar');
 
-    // Activar o desactivar empleado.
-    Route::patch(
-        'employees/{employee}/status',
-        [EmployeeController::class, 'updateStatus']
-    );
+    Route::apiResource('assistant-assignments', AssistantAssignmentController::class)
+        ->only(['index', 'show'])->middleware('can:asignaciones.ver');
+    Route::apiResource('assistant-assignments', AssistantAssignmentController::class)
+        ->only(['store'])->middleware('can:asignaciones.gestionar');
 
-    // ============================================
-    // ASIGNACIONES DE AUXILIARES
-    // ============================================
+    Route::patch('assistant-assignments/{assistantAssignment}/finish', [AssistantAssignmentController::class, 'finish'])
+        ->can('asignaciones.gestionar');
+    Route::get('assistant/classrooms', [AssistantClassroomController::class, 'index'])
+        ->can('asignaciones.propias');
+    Route::get('assistant/classrooms/{classroom}/students', [AssistantClassroomController::class, 'students'])
+        ->whereNumber('classroom')->can('asignaciones.propias');
 
-    Route::apiResource(
-        'assistant-assignments',
-        AssistantAssignmentController::class
-    )->only([
-        'index',
-        'store',
-        'show',
-    ]);
-
-    Route::patch(
-        'assistant-assignments/{assistantAssignment}/finish',
-        [AssistantAssignmentController::class, 'finish']
-    );
-
-    // Ruta para matriculas
     Route::apiResource('enrollments', EnrollmentController::class)
-        ->only([
-            'index',
-            'store',
-            'show',
-            'update',
-        ]);
+        ->only(['index', 'show'])->middleware('can:matriculas.ver');
+    Route::apiResource('enrollments', EnrollmentController::class)
+        ->only(['store', 'update'])->middleware('can:matriculas.gestionar');
 
-    // Historial de matriculas de un estudiante 
-    Route::get(
-        'students/{student}/enrollments',
-        [EnrollmentController::class, 'studentHistory']
-    );
+    Route::apiResource('attendance-schedules', AttendanceScheduleController::class)
+        ->only(['index', 'show'])->middleware('can:horarios.ver');
+    Route::apiResource('attendance-schedules', AttendanceScheduleController::class)
+        ->only(['store', 'update'])->middleware('can:horarios.gestionar');
 
-    // Rutas para horarios de asistencia
-    Route::apiResource(
-        'attendance-schedules',
-        AttendanceScheduleController::class
-    )->only(['index', 'store', 'show', 'update',]);
+    Route::apiResource('attendance-calendar-exceptions', AttendanceCalendarExceptionController::class)
+        ->only(['index', 'show'])->middleware('can:horarios.ver');
+    Route::apiResource('attendance-calendar-exceptions', AttendanceCalendarExceptionController::class)
+        ->only(['store', 'update'])->middleware('can:horarios.gestionar');
 
-    // Rutas para asistencia diaria
-    Route::apiResource(
-        'attendance-days',
-        AttendanceDayController::class
-    )->only(['index', 'show',]);
+    Route::post('attendance-calendar-exceptions/schedule-override', [AttendanceCalendarExceptionController::class, 'storeScheduleOverride'])
+        ->can('horarios.gestionar');
 
-    // Rutas para marcas de asistencia
-    Route::post(
-        'attendance-marks/manual',
-        [
-            AttendanceMarkController::class,
-            'storeManual',
-        ]
-    );
+    Route::apiResource('attendance-days', AttendanceDayController::class)
+        ->only(['index', 'show'])->middleware(\Spatie\Permission\Middleware\PermissionMiddleware::class.':asistencia.ver|asistencia.asignada,api');
+    Route::post('attendance-marks/manual', [AttendanceMarkController::class, 'storeManual'])
+        ->can('asistencia.registrar_manual');
 
-    // Rutas para justificaciones de asistencia
-    Route::get(
-        'attendance-justifications',
-        [AttendanceJustificationController::class, 'index',]
-    );
-
-    Route::post(
-        'attendance-justifications',
-        [AttendanceJustificationController::class, 'store',]
-    );
-
-    Route::get(
-        'attendance-justifications/{attendance_justification}',
-        [AttendanceJustificationController::class, 'show',]
-    );
-
-    Route::patch(
-        'attendance-justifications/{attendance_justification}/review',
-        [AttendanceJustificationController::class, 'review',]
-    );
-
-    Route::get(
-        'attendance-justifications/{attendance_justification}/attachment',
-        [AttendanceJustificationController::class, 'attachment',]
-    );
-
-    /*
-    |--------------------------------------------------------------------------
-    | Códigos QR de estudiantes
-    |--------------------------------------------------------------------------
-    |
-    | Estas rutas permiten consultar y actualizar su estado.
-    |
-    */
-    Route::prefix('students/{student}/qr-card')->group(function () {
-        Route::get(
-            '/',
-            [QrCardController::class, 'current']
-        );
-
-        Route::patch(
-            'status',
-            [QrCardController::class, 'updateStatus']
-        );
+    Route::prefix('attendance-justifications')->group(function () {
+        Route::get('/', [AttendanceJustificationController::class, 'index'])->can('justificaciones.ver');
+        Route::post('/', [AttendanceJustificationController::class, 'store'])->can('justificaciones.crear');
+        Route::get('{attendance_justification}', [AttendanceJustificationController::class, 'show'])
+            ->can('justificaciones.ver');
+        Route::get('{attendance_justification}/attachment', [AttendanceJustificationController::class, 'attachment'])
+            ->can('justificaciones.ver');
+        Route::patch('{attendance_justification}/review', [AttendanceJustificationController::class, 'review'])
+            ->can('justificaciones.revisar');
     });
 
-    // Esta ruta consulta las credenciales de un aula
-    Route::get(
-        'credential-print/students',
-        [CredentialPrintController::class, 'index']
-    );
-
-    // Rutas para excepciones del calendario de asistencia
-    Route::apiResource(
-        'attendance-calendar-exceptions',
-        AttendanceCalendarExceptionController::class
-    )->only(['index', 'store', 'show', 'update',]);
-
-    // Ruta para excepciones del calendario de asistencia que anulan el horario de asistencia para un día específico.
-    Route::post(
-        'attendance-calendar-exceptions/schedule-override',
-        [AttendanceCalendarExceptionController::class, 'storeScheduleOverride',]
-    );
-
-    Route::post(
-        'institutional-users',
-        [InstitutionalUserController::class, 'store']
-    );
+    Route::post('institutional-users', [InstitutionalUserController::class, 'store'])->can('usuarios.crear');
 });
 
 // Ruta para escaneo de QR de asistencia

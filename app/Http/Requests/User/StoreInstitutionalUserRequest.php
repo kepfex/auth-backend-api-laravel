@@ -10,10 +10,7 @@ class StoreInstitutionalUserRequest extends FormRequest
 {
     public function authorize(): bool
     {
-        $user = $this->user('api');
-        $allowed = array_filter(array_map('trim', explode(',', (string) config('institution.bootstrap_admin_emails', ''))));
-
-        return $user !== null && in_array(strtolower((string) $user->email), array_map('strtolower', $allowed), true);
+        return $this->user('api')?->can('usuarios.crear') ?? false;
     }
 
     public function rules(): array

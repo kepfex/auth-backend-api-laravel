@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Enums\AttendanceJustificationStatus;
 use App\Http\Controllers\Controller;
+use App\Services\Auth\AssistantAccess;
 use App\Http\Requests\AttendanceJustification\IndexAttendanceJustificationRequest;
 use App\Http\Requests\AttendanceJustification\ReviewAttendanceJustificationRequest;
 use App\Http\Requests\AttendanceJustification\StoreAttendanceJustificationRequest;
@@ -41,6 +42,8 @@ class AttendanceJustificationController extends Controller
 
         $query =
             AttendanceJustification::query()
+            ->whereIn('attendance_day_id', app(AssistantAccess::class)
+                ->days($request->user('api'))->select('attendance_days.id'))
             ->with(
                 self::RELATIONS
             );
@@ -325,6 +328,8 @@ class AttendanceJustificationController extends Controller
         $data =
             $request->validated();
 
+        app(AssistantAccess::class)->checkDay($request->user('api'), $data['attendance_day_id']);
+
         $justification =
             $service->submit(
                 attendanceDayId: $data['attendance_day_id'],
@@ -356,6 +361,8 @@ class AttendanceJustificationController extends Controller
     public function show(
         AttendanceJustification $attendanceJustification
     ): AttendanceJustificationResource {
+        app(AssistantAccess::class)->checkDay(request()->user('api'), $attendanceJustification->attendance_day_id);
+
         $attendanceJustification
             ->load(
                 self::RELATIONS
@@ -405,6 +412,8 @@ class AttendanceJustificationController extends Controller
     public function attachment(
         AttendanceJustification $attendanceJustification
     ): StreamedResponse {
+        app(AssistantAccess::class)->checkDay(request()->user('api'), $attendanceJustification->attendance_day_id);
+
         if (
             !$attendanceJustification
                 ->attachment_path

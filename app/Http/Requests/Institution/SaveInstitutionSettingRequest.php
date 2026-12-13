@@ -8,15 +8,7 @@ class SaveInstitutionSettingRequest extends FormRequest
 {
     public function authorize(): bool
     {
-        $user = $this->user('api');
-        if (!$user) return false;
-
-        $emails = array_filter(array_map(
-            static fn (string $email): string => strtolower(trim($email)),
-            explode(',', (string) config('institution.bootstrap_admin_emails', ''))
-        ));
-
-        return in_array(strtolower((string) $user->email), $emails, true);
+        return $this->user('api')?->can('configuracion.gestionar') ?? false;
     }
 
     protected function prepareForValidation(): void

@@ -42,6 +42,7 @@ class EnsureActiveAccount
                     ->where('expires_at', '>', now())
                     ->exists();
                 abort_unless($valid, 401);
+                $request->attributes->set('guardian_session', true);
             }
         }
 

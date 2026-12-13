@@ -23,8 +23,9 @@ class EmployeeApiTest extends TestCase
         );
 
         // Simular autenticación con el guard de la API.
+        $this->seed(\Database\Seeders\RolePermissionSeeder::class);
         $this->actingAs(
-            User::factory()->create(),
+            User::factory()->create()->assignRole('administrador'),
             'api'
         );
     }

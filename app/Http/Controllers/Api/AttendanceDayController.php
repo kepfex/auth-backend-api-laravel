@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Services\Auth\AssistantAccess;
 use App\Http\Requests\Attendance\IndexAttendanceDayRequest;
 use App\Http\Resources\AttendanceDayResource;
 use App\Models\AttendanceDay;
@@ -28,11 +29,11 @@ class AttendanceDayController extends Controller
         $filters =
             $request->validated();
 
-        $query =
-            AttendanceDay::query()
-                ->with(
-                    self::RELATIONS
-                );
+        $user = $request->user('api');
+        $query = $user->can('asistencia.ver')
+            ? AttendanceDay::query()
+            : app(AssistantAccess::class)->days($user);
+        $query->with(self::RELATIONS);
 
         /*
         |--------------------------------------------------------------------------
@@ -290,6 +291,11 @@ class AttendanceDayController extends Controller
     public function show(
         AttendanceDay $attendanceDay
     ): AttendanceDayResource {
+        $user = request()->user('api');
+        if (!$user->can('asistencia.ver')) {
+            app(AssistantAccess::class)->checkDay($user, $attendanceDay->id);
+        }
+
         $attendanceDay->load(
             self::RELATIONS
         );

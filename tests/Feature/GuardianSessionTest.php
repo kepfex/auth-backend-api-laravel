@@ -169,4 +169,15 @@ class GuardianSessionTest extends TestCase
         $this->putJson(self::DEVICE,['fcm_token'=>'x'],$this->bearer($mobile['token']))->assertForbidden();
         $this->assertDatabaseCount('guardian_push_devices',0);
     }
+
+    public function test_mobile_session_stays_scoped_even_for_a_web_administrator(): void
+    {
+        $this->seed(\Database\Seeders\RolePermissionSeeder::class);
+        $this->user->assignRole('administrador');
+        $token = $this->login()['token'];
+        $this->getJson('/api/auth/me', $this->bearer($token))->assertOk()
+            ->assertJsonPath('roles', [])->assertJsonPath('permissions', []);
+        $this->getJson('/api/students', $this->bearer($token))->assertForbidden();
+        $this->getJson('/api/guardian/students', $this->bearer($token))->assertOk();
+    }
 }
