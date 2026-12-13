@@ -21,7 +21,11 @@ class AuthController extends Controller
             'password' => ['required', 'string'],
         ]);
 
-        $token = Auth::guard('api')->attempt([
+        // Evitar que un proceso reutilizado arrastre datos de una sesión móvil.
+        /** @var JWTGuard $guard */
+        $guard = Auth::guard('api');
+        $guard->factory()->emptyClaims();
+        $token = $guard->claims([])->attempt([
             ...$credentials,
             'is_active' => true,
         ]);

@@ -167,7 +167,7 @@ return [
     */
 
     'persistent_claims' => [
-        // 'foo',
+        'session_version',
         // 'bar',
     ],
 

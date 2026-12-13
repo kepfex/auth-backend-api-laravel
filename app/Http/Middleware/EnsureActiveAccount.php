@@ -27,6 +27,8 @@ class EnsureActiveAccount
         $guard = Auth::guard('api');
         if ($guard->getToken()) {
             $payload = $guard->payload();
+            // Los JWT anteriores a la migración pertenecen a la versión inicial.
+            abort_unless((int) $payload->get('session_version') === (int) $user->session_version, 401);
             $id = $payload->get('guardian_sid');
             if ($id !== null) {
                 abort_unless($request->is('api/auth/me', 'api/guardian/students', 'api/guardian/students/*', 'api/guardian/push-device'), 403);

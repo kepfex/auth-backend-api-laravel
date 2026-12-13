@@ -22,18 +22,14 @@ Artisan::command('acceso:rol {email} {rol} {--retirar}', function () {
         return 1;
     }
 
-    if ($this->option('retirar')) {
-        $user->removeRole($role);
-        $this->info('Rol retirado.');
-        return 0;
-    }
-
-    if (!$user->is_active) {
-        $this->error('La cuenta está inactiva.');
+    try {
+        app(\App\Services\User\InstitutionalUserAccess::class)
+            ->changeRole($user, $role->name, (bool) $this->option('retirar'));
+    } catch (\Illuminate\Validation\ValidationException $exception) {
+        $this->error($exception->getMessage());
         return 1;
     }
 
-    $user->assignRole($role);
-    $this->info('Rol asignado a '.$user->email);
+    $this->info('Roles actualizados para '.$user->email);
     return 0;
 })->purpose('Asigna o retira un rol de la API por correo institucional');

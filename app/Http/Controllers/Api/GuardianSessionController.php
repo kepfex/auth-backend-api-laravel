@@ -36,6 +36,11 @@ class GuardianSessionController extends Controller
         $installation = isset($data['installation_key']) ? hash('sha256', $data['installation_key']) : null;
 
         return DB::transaction(function () use ($user, $guardian, $installation) {
+            // Un reset concurrente invalida la comprobación de contraseña anterior.
+            $current = User::lockForUpdate()->findOrFail($user->id);
+            abort_unless($current->is_active && $current->password === $user->password
+                && $current->session_version === $user->session_version, 401);
+
             if ($installation !== null) {
                 DB::table('guardian_sessions')->where('installation_hash', $installation)->delete();
             }

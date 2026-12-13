@@ -40,6 +40,7 @@ class User extends Authenticatable implements JWTSubject
     protected $hidden = [
         'password',
         'remember_token',
+        'session_version',
         'roles',
         'permissions',
     ];
@@ -69,7 +70,7 @@ class User extends Authenticatable implements JWTSubject
 
     public function getJWTCustomClaims(): array
     {
-        return [];
+        return ['session_version' => (int) $this->session_version];
     }
 
     // La cuenta puede existir sin identidad institucional vinculada.

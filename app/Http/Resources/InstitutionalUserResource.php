@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources;
 
+use App\Services\Auth\AvailableProfilesService;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -11,6 +12,9 @@ class InstitutionalUserResource extends JsonResource
     {
         return [
             'id' => $this->id,
+            'name' => $this->name,
+            'roles' => $this->roles->where('guard_name', 'api')->pluck('name')->sort()->values(),
+            'available_profiles' => app(AvailableProfilesService::class)->forUser($this->resource),
             'person_id' => $this->person_id,
             'email' => $this->email,
             'is_active' => (bool) $this->is_active,

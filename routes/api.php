@@ -229,7 +229,15 @@ Route::middleware(['auth:api', 'account.active'])->group(function () {
             ->can('justificaciones.revisar');
     });
 
-    Route::post('institutional-users', [InstitutionalUserController::class, 'store'])->can('usuarios.crear');
+    Route::get('roles', [InstitutionalUserController::class, 'roles'])->can('roles.ver');
+    Route::prefix('institutional-users')->controller(InstitutionalUserController::class)->group(function () {
+        Route::get('/', 'index')->can('usuarios.ver');
+        Route::post('/', 'store')->can('usuarios.crear');
+        Route::get('{user}', 'show')->can('usuarios.ver');
+        Route::patch('{user}/status', 'status')->can('usuarios.estado');
+        Route::patch('{user}/password', 'password')->can('usuarios.restablecer_clave');
+        Route::put('{user}/roles', 'updateRoles')->can('usuarios.asignar_roles');
+    });
 });
 
 // Ruta para escaneo de QR de asistencia

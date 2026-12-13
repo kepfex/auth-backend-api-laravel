@@ -66,6 +66,8 @@ class RolePermissionTest extends TestCase
         $this->putJson('/api/institution-settings', ['name' => 'Colegio', 'abbreviation' => 'acp'])->assertCreated();
         $this->postJson('/api/institutional-users')->assertUnprocessable();
         $this->postJson('/api/attendance-marks/manual')->assertForbidden();
+        $this->artisan('acceso:rol', $args + ['--retirar' => true])->assertFailed();
+        User::factory()->create()->assignRole('administrador');
         $this->artisan('acceso:rol', $args + ['--retirar' => true])->assertSuccessful();
         $this->actingAs($user->fresh(), 'api')->getJson('/api/students')->assertForbidden();
     }
