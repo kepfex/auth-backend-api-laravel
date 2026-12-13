@@ -30,6 +30,7 @@ use App\Http\Controllers\Api\PersonController;
 use App\Http\Controllers\Api\QrCardController;
 use App\Http\Controllers\Api\StudentController;
 use App\Http\Controllers\Api\StudentGuardianController;
+use App\Http\Controllers\Api\RoleMatrixController;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('mobile/auth')->controller(GuardianSessionController::class)->group(function () {
@@ -229,6 +230,9 @@ Route::middleware(['auth:api', 'account.active'])->group(function () {
             ->can('justificaciones.revisar');
     });
 
+    Route::get('role-matrix', [RoleMatrixController::class, 'index'])->can('roles.ver');
+    Route::put('role-matrix/{name}', [RoleMatrixController::class, 'update'])
+        ->can('roles.ver')->middleware('can:roles.gestionar');
     Route::get('roles', [InstitutionalUserController::class, 'roles'])->can('roles.ver');
     Route::prefix('institutional-users')->controller(InstitutionalUserController::class)->group(function () {
         Route::get('/', 'index')->can('usuarios.ver');
