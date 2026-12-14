@@ -21,6 +21,7 @@ final class RoleMatrixController
 
         return response()->json(['data' => $roles->map(fn (Role $role) => [
             'name' => $role->name,
+            'requires' => SchoolRoles::prerequisites($role->name),
             'users' => $role->users_count,
             'allowed' => $role->name === 'administrador' ? [] : $defaults[$role->name],
             'permissions' => $role->permissions->pluck('name')->sort()->values(),
@@ -46,6 +47,13 @@ final class RoleMatrixController
                 'Los permisos cambiaron en otra sesión. Recarga la matriz y vuelve a revisarlos.');
             // Conservar cualquier permiso externo que no administra esta pantalla.
             $after = array_merge(array_diff($before, $allowed), $input['permissions']);
+            foreach (SchoolRoles::prerequisites($name) as $permission => $required) {
+                if (in_array($permission, $after, true) && ! in_array($required, $after, true)) {
+                    throw \Illuminate\Validation\ValidationException::withMessages([
+                        'permissions' => ["Para mantener $permission debes activar $required."],
+                    ]);
+                }
+            }
             $role->syncPermissions($after);
 
             return ['role' => $name, 'added' => array_values(array_diff($after, $before)),

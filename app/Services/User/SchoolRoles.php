@@ -4,6 +4,16 @@ namespace App\Services\User;
 
 final class SchoolRoles
 {
+    public static function prerequisites(string $role): array
+    {
+        return $role === 'auxiliar' ? [
+            'asistencia.asignada' => 'asignaciones.propias',
+            'asistencia.registrar_manual' => 'asistencia.asignada',
+            'justificaciones.ver' => 'asistencia.asignada',
+            'justificaciones.crear' => 'asistencia.asignada',
+        ] : [];
+    }
+
     /** Permisos iniciales y límite de cada función institucional. */
     public static function defaults(): array
     {

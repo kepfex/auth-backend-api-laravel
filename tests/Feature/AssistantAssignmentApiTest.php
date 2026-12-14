@@ -621,4 +621,84 @@ class AssistantAssignmentApiTest extends TestCase
         $this->getJson("$path/$id/attachment")->assertNotFound();
         $this->getJson($path)->assertJsonCount(0, 'data');
     }
+
+    public function test_assistant_workflow_from_manual_mark_to_history_and_permission_changes(): void
+    {
+        $this->createAssignment();
+        $user = User::factory()->create(['person_id' => $this->employee->person_id])->assignRole('auxiliar');
+        $role = $user->roles()->firstOrFail();
+        $this->actingAs($user, 'api');
+        $room = $this->classroom;
+        $person = $this->employee->person->replicate();
+        $person->document_number = '20004002';
+        $person->save();
+        $student = $person->student()->create(['student_code' => 'A2600009']);
+        $enrollment = $room->enrollments()->create([
+            'student_id' => $student->id, 'academic_year_id' => $room->academic_year_id,
+            'enrollment_date' => '2026-03-01',
+        ]);
+        $schedule = \App\Models\AttendanceSchedule::create([
+            'academic_year_id' => $room->academic_year_id,
+            'educational_level_id' => $room->grade->educational_level_id,
+            'name' => 'Regular', 'valid_from' => '2026-03-01', 'valid_until' => '2026-12-31',
+            'schedule_type' => 'regular', 'is_active' => true,
+        ]);
+        $event = $schedule->events()->create([
+            'day_of_week' => 7, 'sequence' => 1, 'event_type' => 'entry', 'expected_time' => '08:00:00',
+        ]);
+        $rooms = '/api/assistant/classrooms';
+        $roster = "$rooms/{$room->id}/students";
+        $manual = '/api/attendance-marks/manual';
+        $cases = "/api/assistant/enrollments/{$enrollment->id}/incidents?date=2026-10-25";
+        $path = '/api/attendance-justifications';
+        $mark = ['enrollment_id' => $enrollment->id, 'attendance_schedule_event_id' => $event->id,
+            'recorded_at' => '2026-10-25 08:23:00'];
+        $this->getJson($rooms)->assertOk()->assertJsonCount(1, 'data');
+        $this->getJson($roster)->assertOk()->assertJsonPath('attendance', []);
+        $this->postJson($manual, $mark)->assertCreated();
+        $id = $this->getJson($roster)->assertJsonPath('attendance.0.marks.0.status', 'late')
+            ->json('attendance.0.marks.0.id');
+        $case = collect($this->getJson($cases)->assertOk()->json('data'))->firstWhere('mark_id', $id);
+        $this->assertNotNull($case);
+        $payload = ['attendance_day_id' => $case['day_id'], 'attendance_mark_id' => $id,
+            'reason' => 'Cita médica por la mañana'];
+        $record = $this->postJson($path, $payload)->assertCreated()->assertJsonPath('data.status', 'pending')
+            ->json('data.id');
+        $this->getJson($path.'?enrollment_id='.$enrollment->id)->assertJsonPath('data.0.id', $record);
+        $this->getJson($cases)->assertJsonFragment(['mark_id' => $id, 'blocked' => true]);
+
+        $all = $role->permissions()->pluck('name')->all();
+        $remove = function (string $permission) use ($role, $all, $user) {
+            $role->syncPermissions(array_values(array_diff($all, [$permission])));
+            $this->actingAs($user->fresh(), 'api');
+        };
+        $remove('asistencia.registrar_manual');
+        $this->postJson($manual, $mark)->assertForbidden();
+        $this->getJson($cases)->assertOk();
+        $remove('justificaciones.crear');
+        $this->postJson($path, $payload)->assertForbidden();
+        $this->getJson($cases)->assertForbidden();
+        $this->getJson("$path/$record")->assertOk();
+        $remove('justificaciones.ver');
+        $this->getJson($cases)->assertOk();
+        $this->getJson($path)->assertForbidden();
+        $this->getJson("$path/$record/attachment")->assertForbidden();
+
+        foreach (['asistencia.asignada', 'asignaciones.propias'] as $permission) {
+            $remove($permission);
+            if ($permission === 'asistencia.asignada') {
+                $this->getJson($roster)->assertOk()->assertJsonPath('attendance', null);
+            } else {
+                $this->getJson($roster)->assertForbidden();
+            }
+            foreach (['/api/attendance-days', $cases, $path, "$path/$record", "$path/$record/attachment"] as $url) {
+                $this->getJson($url)->assertForbidden();
+            }
+            $this->postJson($manual, $mark)->assertForbidden();
+            $this->postJson($path, $payload)->assertForbidden();
+        }
+        $this->assertDatabaseCount('attendance_marks', 1);
+        $this->assertDatabaseCount('attendance_justifications', 1);
+        $this->assertDatabaseHas('attendance_marks', ['id' => $id, 'status' => 'late']);
+    }
 }

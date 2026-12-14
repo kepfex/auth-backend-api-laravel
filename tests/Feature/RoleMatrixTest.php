@@ -55,4 +55,21 @@ class RoleMatrixTest extends TestCase
         $this->actingAs($admin, 'api')->putJson($path, ['previous' => $after, 'permissions' => $before])->assertOk();
         $this->assertTrue($staff->fresh()->can('estudiantes.crear'));
     }
+
+    public function test_auxiliary_matrix_requires_access_without_granting_it_automatically(): void
+    {
+        $this->actingAs(User::factory()->create()->assignRole('administrador'), 'api');
+        $row = collect($this->getJson('/api/role-matrix')->assertOk()->json('data'))->firstWhere('name', 'auxiliar');
+        $this->assertCount(4, $row['requires']);
+        $path = '/api/role-matrix/auxiliar';
+        $before = $row['permissions'];
+        foreach ($row['requires'] as $permission => $required) {
+            $this->putJson($path, ['previous' => $before, 'permissions' => [$permission]])
+                ->assertUnprocessable()->assertJsonValidationErrors('permissions');
+        }
+        $read = ['asignaciones.propias', 'asistencia.asignada', 'justificaciones.ver'];
+        $this->putJson($path, ['previous' => $before, 'permissions' => $read])->assertOk();
+        $this->putJson($path, ['previous' => $read, 'permissions' => ['asignaciones.propias']])->assertOk();
+        $this->putJson($path, ['previous' => ['asignaciones.propias'], 'permissions' => []])->assertOk();
+    }
 }

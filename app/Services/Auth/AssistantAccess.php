@@ -12,6 +12,7 @@ class AssistantAccess
 {
     private function employee(User $user): Employee
     {
+        abort_unless($user->can('asignaciones.propias'), 403);
         $person = $user->person;
         $employee = $person?->employee;
         abort_unless($person?->is_active && $employee?->is_active, 403);

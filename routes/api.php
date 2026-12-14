@@ -216,23 +216,27 @@ Route::middleware(['auth:api', 'account.active'])->group(function () {
 
     Route::apiResource('attendance-days', AttendanceDayController::class)
         ->only(['index', 'show'])->middleware(\Spatie\Permission\Middleware\PermissionMiddleware::class.':asistencia.ver|asistencia.asignada,api');
-    Route::post('attendance-marks/manual', [AttendanceMarkController::class, 'storeManual'])
-        ->can('asistencia.registrar_manual');
+    // El registro y las justificaciones se operan desde Mis aulas.
+    Route::middleware([
+        'can:asignaciones.propias',
+        \Spatie\Permission\Middleware\PermissionMiddleware::class.':asistencia.ver|asistencia.asignada,api',
+    ])->group(function () {
+        Route::post('attendance-marks/manual', [AttendanceMarkController::class, 'storeManual'])
+            ->can('asistencia.registrar_manual');
+        Route::get('assistant/enrollments/{enrollment}/incidents', [AssistantClassroomController::class, 'incidents'])
+            ->whereNumber('enrollment')->can('justificaciones.crear');
 
-    Route::get('assistant/enrollments/{enrollment}/incidents', [AssistantClassroomController::class, 'incidents'])
-        ->whereNumber('enrollment')->can('justificaciones.crear')
-        ->middleware('can:asignaciones.propias');
-
-    Route::prefix('attendance-justifications')->group(function () {
-        Route::get('/', [AttendanceJustificationController::class, 'index'])->can('justificaciones.ver');
-        Route::post('/', [AttendanceJustificationController::class, 'store'])->can('justificaciones.crear');
-        Route::get('{attendance_justification}', [AttendanceJustificationController::class, 'show'])
-            ->can('justificaciones.ver');
-        Route::get('{attendance_justification}/attachment', [AttendanceJustificationController::class, 'attachment'])
-            ->can('justificaciones.ver');
-        Route::patch('{attendance_justification}/review', [AttendanceJustificationController::class, 'review'])
-            ->can('justificaciones.revisar');
+        Route::prefix('attendance-justifications')->group(function () {
+            Route::get('/', [AttendanceJustificationController::class, 'index'])->can('justificaciones.ver');
+            Route::post('/', [AttendanceJustificationController::class, 'store'])->can('justificaciones.crear');
+            Route::get('{attendance_justification}', [AttendanceJustificationController::class, 'show'])
+                ->can('justificaciones.ver');
+            Route::get('{attendance_justification}/attachment', [AttendanceJustificationController::class, 'attachment'])
+                ->can('justificaciones.ver');
+        });
     });
+    Route::patch('attendance-justifications/{attendance_justification}/review', [AttendanceJustificationController::class, 'review'])
+        ->can('justificaciones.revisar');
 
     Route::get('role-matrix', [RoleMatrixController::class, 'index'])->can('roles.ver');
     Route::put('role-matrix/{name}', [RoleMatrixController::class, 'update'])
