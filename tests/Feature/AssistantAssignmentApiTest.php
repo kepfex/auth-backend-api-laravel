@@ -464,4 +464,50 @@ class AssistantAssignmentApiTest extends TestCase
         $this->employee->positions()->detach();
         $this->getJson('/api/assistant/classrooms')->assertForbidden();
     }
+
+    public function test_daily_roster_only_returns_today_and_permitted_mark_fields(): void
+    {
+        $this->createAssignment();
+        $user = User::factory()->create(['person_id' => $this->employee->person_id])->assignRole('auxiliar');
+        $this->actingAs($user, 'api');
+        $room = $this->classroom;
+        $url = "/api/assistant/classrooms/{$room->id}/students";
+        $person = $this->employee->person->replicate();
+        $person->document_number = '20004002';
+        $person->save();
+        $student = $person->student()->create(['student_code' => 'A2600009']);
+        $enrollment = $room->enrollments()->create([
+            'student_id' => $student->id, 'academic_year_id' => $room->academic_year_id,
+            'enrollment_date' => '2026-03-01',
+        ]);
+        $this->getJson($url)->assertOk()->assertJsonPath('attendance', [])
+            ->assertJsonPath('schedule_reason', 'no_schedule');
+        $schedule = \App\Models\AttendanceSchedule::create([
+            'academic_year_id' => $room->academic_year_id,
+            'educational_level_id' => $room->grade->educational_level_id,
+            'name' => 'Regular', 'valid_from' => '2026-03-01', 'valid_until' => '2026-12-31',
+            'schedule_type' => 'regular', 'is_active' => true,
+        ]);
+        $event = $schedule->events()->create([
+            'day_of_week' => 7, 'sequence' => 1, 'event_type' => 'entry', 'expected_time' => '08:00:00',
+        ]);
+        foreach (['2026-10-24', '2026-10-25'] as $date) {
+            $day = $enrollment->attendanceDays()->create([
+                'date' => $date, 'attendance_schedule_id' => $schedule->id, 'status' => 'partial',
+            ]);
+        }
+        $day->marks()->create([
+            'attendance_schedule_event_id' => $event->id, 'recorded_at' => '2026-10-25 08:19:00',
+            'event_type' => 'entry', 'status' => 'late', 'difference_minutes' => 19,
+            'source' => 'manual', 'recorded_by_user_id' => $user->id,
+        ]);
+        $this->getJson($url.'?date=2026-10-24')->assertOk()->assertJsonPath('date', '2026-10-25')
+            ->assertJsonCount(1, 'attendance')->assertJsonPath('attendance.0.status', 'partial')
+            ->assertJsonPath('attendance.0.marks.0.time', '08:19')
+            ->assertJsonPath('attendance.0.marks.0.status', 'late')
+            ->assertJsonMissingPath('attendance.0.marks.0.recorded_by_user_id');
+        $user->roles()->first()->revokePermissionTo('asistencia.asignada');
+        $this->actingAs($user->fresh(), 'api')->getJson($url)->assertOk()
+            ->assertJsonCount(1, 'data')->assertJsonPath('attendance', null);
+    }
 }
