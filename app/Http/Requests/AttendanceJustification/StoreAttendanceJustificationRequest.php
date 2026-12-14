@@ -46,6 +46,7 @@ class StoreAttendanceJustificationRequest extends FormRequest
                 'nullable',
                 'file',
                 'mimes:pdf,jpg,jpeg,png',
+                'extensions:pdf,jpg,jpeg,png',
                 'max:5120',
             ],
         ];

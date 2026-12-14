@@ -557,4 +557,68 @@ class AssistantAssignmentApiTest extends TestCase
         $enrollment->update(['status' => 'retirado']);
         $post(0, '2026-10-25 08:01:00')->assertUnprocessable()->assertJsonValidationErrors('enrollment_id');
     }
+
+    public function test_assistant_incidents_history_and_private_attachment(): void
+    {
+        \Illuminate\Support\Facades\Storage::fake('local');
+        $this->createAssignment();
+        $user = User::factory()->create(['person_id' => $this->employee->person_id])->assignRole('auxiliar');
+        $this->actingAs($user, 'api');
+        $room = $this->classroom;
+        $url = "/api/assistant/classrooms/{$room->id}/students";
+        $person = $this->employee->person->replicate();
+        $person->document_number = '20004002';
+        $person->save();
+        $student = $person->student()->create(['student_code' => 'A2600009']);
+        $enrollment = $room->enrollments()->create([
+            'student_id' => $student->id, 'academic_year_id' => $room->academic_year_id,
+            'enrollment_date' => '2026-03-01',
+        ]);
+        $this->getJson($url)->assertOk()->assertJsonPath('attendance', [])
+            ->assertJsonPath('schedule_reason', 'no_schedule');
+        $schedule = \App\Models\AttendanceSchedule::create([
+            'academic_year_id' => $room->academic_year_id,
+            'educational_level_id' => $room->grade->educational_level_id,
+            'name' => 'Regular', 'valid_from' => '2026-03-01', 'valid_until' => '2026-12-31',
+            'schedule_type' => 'regular', 'is_active' => true,
+        ]);
+        $event = $schedule->events()->create([
+            'day_of_week' => 7, 'sequence' => 1, 'event_type' => 'entry', 'expected_time' => '08:00:00',
+        ]);
+        foreach (['2026-10-24', '2026-10-25'] as $date) {
+            $day = $enrollment->attendanceDays()->create([
+                'date' => $date, 'attendance_schedule_id' => $schedule->id, 'status' => 'partial',
+            ]);
+        }
+        $day->marks()->create([
+            'attendance_schedule_event_id' => $event->id, 'recorded_at' => '2026-10-25 08:19:00',
+            'event_type' => 'entry', 'status' => 'late', 'difference_minutes' => 19,
+            'source' => 'manual', 'recorded_by_user_id' => $user->id,
+        ]);
+
+        $cases = "/api/assistant/enrollments/{$enrollment->id}/incidents?date=";
+        $this->getJson($cases.'2026-10-26')->assertUnprocessable();
+        $this->getJson($cases.'2026-10-25')->assertOk()->assertJsonCount(2, 'data')
+            ->assertJsonPath('data.0.mark_id', null)->assertJsonPath('data.1.label', 'Tardanza · 08:19');
+        $mark = $day->marks()->firstOrFail();
+        $payload = ['attendance_day_id' => $day->id, 'attendance_mark_id' => $mark->id,
+            'reason' => 'Atención médica durante la mañana'];
+        $path = '/api/attendance-justifications';
+        $this->postJson($path, $payload + ['attachment' => \Illuminate\Http\UploadedFile::fake()
+            ->create('otro.txt', 20, 'text/plain')])->assertUnprocessable();
+        $id = $this->postJson($path, $payload + ['attachment' => \Illuminate\Http\UploadedFile::fake()
+            ->create('cita.pdf', 20, 'application/pdf')])->assertCreated()
+            ->assertJsonPath('data.status', 'pending')->assertJsonPath('data.attachment.exists', true)
+            ->assertJsonMissingPath('data.attachment_path')->json('data.id');
+        $this->getJson("$path/$id/attachment")->assertOk()->assertDownload('cita.pdf');
+        $this->postJson($path, $payload)->assertUnprocessable();
+        $this->getJson($cases.'2026-10-25')->assertJsonPath('data.0.blocked', false)->assertJsonPath('data.1.blocked', true);
+        $this->getJson($path.'?enrollment_id='.$enrollment->id)->assertJsonCount(1, 'data');
+        $this->getJson($path.'?enrollment_id=9999')->assertJsonCount(0, 'data');
+        $this->employee->assistantAssignments()->update(['end_date' => '2026-10-24']);
+        $this->getJson($cases.'2026-10-25')->assertJsonCount(0, 'data');
+        $this->getJson($cases.'2026-10-24')->assertJsonCount(1, 'data');
+        $this->getJson("$path/$id/attachment")->assertNotFound();
+        $this->getJson($path)->assertJsonCount(0, 'data');
+    }
 }

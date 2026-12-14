@@ -219,6 +219,10 @@ Route::middleware(['auth:api', 'account.active'])->group(function () {
     Route::post('attendance-marks/manual', [AttendanceMarkController::class, 'storeManual'])
         ->can('asistencia.registrar_manual');
 
+    Route::get('assistant/enrollments/{enrollment}/incidents', [AssistantClassroomController::class, 'incidents'])
+        ->whereNumber('enrollment')->can('justificaciones.crear')
+        ->middleware('can:asignaciones.propias');
+
     Route::prefix('attendance-justifications')->group(function () {
         Route::get('/', [AttendanceJustificationController::class, 'index'])->can('justificaciones.ver');
         Route::post('/', [AttendanceJustificationController::class, 'store'])->can('justificaciones.crear');

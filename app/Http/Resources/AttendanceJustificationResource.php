@@ -155,7 +155,7 @@ class AttendanceJustificationResource extends JsonResource
                     $this->submittedBy->id,
 
                     'username' =>
-                    $this->submittedBy->username,
+                    $this->submittedBy->username ?? $this->submittedBy->name,
 
                     'email' =>
                     $this->submittedBy->email,
@@ -173,7 +173,7 @@ class AttendanceJustificationResource extends JsonResource
                     $this->reviewedBy->id,
 
                     'username' =>
-                    $this->reviewedBy->username,
+                    $this->reviewedBy->username ?? $this->reviewedBy->name,
 
                     'email' =>
                     $this->reviewedBy->email,

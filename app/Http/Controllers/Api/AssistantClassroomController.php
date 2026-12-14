@@ -25,6 +25,43 @@ class AssistantClassroomController extends Controller
         return GradeSectionResource::collection($rooms);
     }
 
+    public function incidents(Request $request, int $enrollment, AssistantAccess $access): JsonResponse
+    {
+        $date = $request->validate(['date' => ['required', 'date_format:Y-m-d', 'before_or_equal:today']])['date'];
+        $user = $request->user('api');
+        abort_unless($user->can('asistencia.asignada') || $user->can('asistencia.ver'), 403);
+        // Aplicar la asignación que correspondía al día consultado.
+        $day = $access->days($user)->where('enrollment_id', $enrollment)
+            ->whereDate('date', $date)->with(['marks', 'justifications' => fn ($query) =>
+                $query->whereIn('status', ['pending', 'approved'])])->first();
+
+        if (! $day) {
+            return response()->json(['data' => []]);
+        }
+
+        $blocked = $day->justifications->pluck('attendance_mark_id');
+        $cases = [];
+        if (in_array($day->status->value, ['absent', 'partial'], true)) {
+            $cases[] = [
+                'day_id' => $day->id, 'mark_id' => null,
+                'label' => $day->status->value === 'absent' ? 'Inasistencia' : 'Asistencia parcial',
+                'blocked' => $blocked->containsStrict(null),
+            ];
+        }
+        foreach ($day->marks as $mark) {
+            if (in_array($mark->status->value, ['late', 'early'], true)) {
+                $cases[] = [
+                    'day_id' => $day->id, 'mark_id' => $mark->id,
+                    'label' => ($mark->status->value === 'late' ? 'Tardanza' : 'Salida anticipada')
+                        .' · '.$mark->recorded_at->format('H:i'),
+                    'blocked' => $blocked->containsStrict($mark->id),
+                ];
+            }
+        }
+
+        return response()->json(['data' => $cases]);
+    }
+
     public function students(
         Request $request,
         string $classroom,

@@ -31,6 +31,7 @@ class IndexAttendanceJustificationRequest extends FormRequest
                 'max:100',
             ],
 
+            'enrollment_id' => ['nullable', 'integer', 'min:1'],
             'attendance_day_id' => [
                 'nullable',
                 'integer',

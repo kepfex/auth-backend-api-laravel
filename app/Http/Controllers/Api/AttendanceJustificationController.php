@@ -54,6 +54,10 @@ class AttendanceJustificationController extends Controller
         |--------------------------------------------------------------------------
         */
 
+        if (isset($filters['enrollment_id'])) {
+            $query->whereHas('attendanceDay', fn ($day) => $day->where('enrollment_id', $filters['enrollment_id']));
+        }
+
         if (
             !empty($filters['search'])
         ) {
@@ -307,6 +311,7 @@ class AttendanceJustificationController extends Controller
             ->orderByDesc(
                 'created_at'
             )
+            ->orderByDesc('id')
             ->paginate(
                 $filters['per_page']
                     ?? 15

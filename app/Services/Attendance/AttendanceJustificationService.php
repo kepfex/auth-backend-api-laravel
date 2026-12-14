@@ -200,8 +200,12 @@ class AttendanceJustificationService
                                 'local'
                             );
 
-                        $attachmentOriginalName =
-                            $attachment->getClientOriginalName();
+                        if (! $storedPath) {
+                            throw ValidationException::withMessages([
+                                'attachment' => 'No se pudo almacenar el documento. Intenta nuevamente.',
+                            ]);
+                        }
+                        $attachmentOriginalName = $attachment->getClientOriginalName();
 
                         $attachmentMimeType =
                             $attachment->getMimeType();
