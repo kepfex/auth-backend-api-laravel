@@ -4,6 +4,7 @@ namespace App\Services\Attendance;
 
 use App\Data\Attendance\AttendanceRegistrationResult;
 use App\Enums\AttendanceMarkSource;
+use App\Enums\EnrollmentStatus;
 use App\Models\AttendanceDay;
 use App\Models\AttendanceScheduleEvent;
 use App\Models\Enrollment;
@@ -137,6 +138,17 @@ class AttendanceRegistrationService
                     abort_unless($recordedBy?->can('asistencia.registrar_manual'), 403);
                     app(AssistantAccess::class)->classrooms($recordedBy, $recordedAt->toDateString())
                         ->findOrFail($lockedEnrollment->grade_section_id);
+                    if ($recordedAt->isFuture()) {
+                        throw ValidationException::withMessages([
+                            'recorded_at' => 'La hora de marcación no puede ser futura.',
+                        ]);
+                    }
+                    if ($lockedEnrollment->status !== EnrollmentStatus::Enrolled
+                        || $lockedEnrollment->enrollment_date->gt($recordedAt)) {
+                        throw ValidationException::withMessages([
+                            'enrollment_id' => 'La matrícula no está vigente para esta marcación.',
+                        ]);
+                    }
                 }
 
                 /*
@@ -219,31 +231,16 @@ class AttendanceRegistrationService
                 |--------------------------------------------------------------------------
                 */
 
-                $attendanceDay =
-                    AttendanceDay::query()
-                    ->firstOrCreate(
-                        [
-                            'enrollment_id' =>
-                            $lockedEnrollment->id,
-
-                            'date' =>
-                            $recordedAt
-                                ->toDateString(),
-                        ],
-                        [
-                            'attendance_schedule_id' =>
-                            $schedule->id,
-
-                            'status' =>
-                            'pending',
-                        ]
-                    );
-
-                /*
-                |--------------------------------------------------------------------------
-                | Horario histórico inmutable
-                |--------------------------------------------------------------------------
-                */
+                // La matrícula ya está bloqueada. SQLite puede almacenar la fecha con hora.
+                $attendanceDay = AttendanceDay::query()
+                    ->where('enrollment_id', $lockedEnrollment->id)
+                    ->whereDate('date', $recordedAt->toDateString())
+                    ->first() ?? AttendanceDay::create([
+                        'enrollment_id' => $lockedEnrollment->id,
+                        'date' => $recordedAt->toDateString(),
+                        'attendance_schedule_id' => $schedule->id,
+                        'status' => 'pending',
+                    ]);
 
                 if (
                     $attendanceDay
@@ -285,6 +282,24 @@ class AttendanceRegistrationService
                 | Crear Mark
                 |--------------------------------------------------------------------------
                 */
+
+                if ($source === AttendanceMarkSource::Manual) {
+                    // Permitir completar omisiones sin invertir el orden real de la jornada.
+                    foreach ($attendanceDay->marks()->with('scheduleEvent')->get() as $existing) {
+                        $sequence = $existing->scheduleEvent?->sequence;
+                        if ($sequence === null) {
+                            continue;
+                        }
+                        $earlier = $sequence < $scheduleEvent->sequence;
+                        if (($earlier && $existing->recorded_at->gte($recordedAt))
+                            || (! $earlier && $existing->recorded_at->lte($recordedAt))) {
+                            throw ValidationException::withMessages([
+                                'recorded_at' => 'La hora debe ser '.($earlier ? 'posterior' : 'anterior')
+                                    .' a la marcación de las '.$existing->recorded_at->format('H:i:s').'.',
+                            ]);
+                        }
+                    }
+                }
 
                 $attendanceMark =
                     $attendanceDay

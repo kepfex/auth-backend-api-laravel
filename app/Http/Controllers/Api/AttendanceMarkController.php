@@ -43,7 +43,7 @@ class AttendanceMarkController extends Controller
             CarbonImmutable::parse(
                 $data['recorded_at'],
                 config('app.timezone')
-            );
+            )->setTimezone(config('app.timezone'));
 
         $attendanceDay =
             $registrationService
