@@ -57,6 +57,12 @@ Route::prefix('auth')->group(function () {
 Route::middleware(['auth:api', 'account.active'])->group(function () {
     Route::put('guardian/push-device', [GuardianPushDeviceController::class, 'store']);
     Route::delete('guardian/push-device', [GuardianPushDeviceController::class, 'destroy']);
+    Route::get('guardian/students/{student}/attendance/{period}/{date}', [GuardianStudentController::class, 'attendance'])
+        ->whereNumber('student')->whereIn('period', ['day', 'week', 'month']);
+    Route::get('guardian/students/notices/{before?}', [GuardianStudentController::class, 'notices'])
+        ->whereNumber('before');
+    Route::put('guardian/students/notices/{notice}/read', [GuardianStudentController::class, 'readNotice'])
+        ->whereNumber('notice');
     Route::get('guardian/students', [GuardianStudentController::class, 'index']);
     Route::get('guardian/students/{student}', [GuardianStudentController::class, 'show'])
         ->whereNumber('student');

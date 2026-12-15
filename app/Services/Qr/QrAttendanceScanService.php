@@ -368,6 +368,26 @@ class QrAttendanceScanService
                 |--------------------------------------------------------------------------
                 */
 
+                $mark = $registration->attendanceMark;
+                $links = DB::table('student_guardians as sg')
+                    ->join('guardians as g', 'g.id', '=', 'sg.guardian_id')
+                    ->join('persons as p', 'p.id', '=', 'g.person_id')
+                    ->where('sg.student_id', $enrollment->student_id)
+                    ->where('sg.receives_notifications', true)
+                    ->where('g.is_active', true)->where('p.is_active', true)
+                    ->whereNull('g.deleted_at')->whereNull('p.deleted_at')
+                    ->pluck('sg.id');
+                if ($links->isNotEmpty()) {
+                    DB::table('guardian_notices')->insert(
+                        $links->map(fn ($id) => [
+                            'student_guardian_id' => $id,
+                            'attendance_mark_id' => $mark->id,
+                            'event' => $mark->event_type->label(),
+                            'recorded_at' => $mark->recorded_at,
+                        ])->all()
+                    );
+                }
+
                 $devices = $this->pushSender->attendanceDevices($enrollment->student_id)
                     ->get(['s.id as session_id', 'g.id as guardian_id']);
 

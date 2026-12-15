@@ -114,6 +114,7 @@ class QrAttendancePushTest extends TestCase
         $this->assertSame(QrScanResult::Duplicate, $scanner->process($this->card)->result);
         $this->assertDatabaseCount('attendance_marks', 1);
         $this->assertDatabaseCount('jobs', 2);
+        $this->assertDatabaseCount("guardian_notices", 1);
         Http::assertNothingSent();
         $this->mock(FcmCredentials::class)->shouldReceive('authorize')->twice()
             ->andReturn(['project' => 'test-project', 'access' => 'fake']);
@@ -145,5 +146,50 @@ class QrAttendancePushTest extends TestCase
         DB::rollBack();
         $this->assertDatabaseCount('jobs', 0);
         $this->assertDatabaseCount('attendance_marks', 0);
+    }
+
+    public function test_mobile_history_and_private_inbox(): void
+    {
+        config(['jwt.secret' => str_repeat('z', 80)]);
+        $owner = $this->phone(2, true);
+        $other = $this->phone(3, null);
+        DB::table('guardian_push_devices')->delete();
+        app(QrAttendanceScanService::class)->process($this->card);
+        $this->assertDatabaseCount('guardian_notices', 1);
+        $this->assertDatabaseCount('jobs', 0);
+        $login = function ($guardian) {
+            auth()->forgetGuards();
+            app('tymon.jwt')->unsetToken();
+            $token = $this->postJson('/api/mobile/auth/login', [
+                'email' => $guardian->person->user->email, 'password' => 'password',
+            ])->assertOk()->json('token');
+            auth()->forgetGuards();
+            app('tymon.jwt')->unsetToken();
+            return ['Authorization' => 'Bearer '.$token];
+        };
+        $list = '/api/guardian/students/notices';
+        $base = '/api/guardian/students/'.$this->student->id.'/attendance';
+        $this->getJson($list)->assertUnauthorized();
+        $headers = $login($owner);
+        foreach (['day' => '10', 'week' => '07', 'month' => '01'] as $period => $start) {
+            $this->getJson("$base/$period/2026-12-10", $headers)->assertOk()
+                ->assertJsonPath('from', "2026-12-$start")->assertJsonPath('to', '2026-12-10')
+                ->assertJsonPath('data.0.marks.0.time', '08:00:00')->assertJsonCount(1, 'data');
+        }
+        $this->getJson("$base/day/2026-12-09", $headers)->assertJsonCount(0, 'data');
+        $this->getJson("$base/day/2026-12-11", $headers)->assertUnprocessable();
+        $this->getJson("$base/day/2026-02-30", $headers)->assertUnprocessable();
+        $id = $this->getJson($list, $headers)->assertOk()->assertJsonPath('unread', 1)->json('data.0.id');
+        $this->getJson("$list/$id", $headers)->assertJsonCount(0, 'data');
+        $this->putJson("$list/$id/read", [], $headers)->assertOk();
+        $this->putJson("$list/$id/read", [], $headers)->assertOk();
+        $this->getJson($list, $headers)->assertJsonPath('unread', 0);
+        $owner->students()->updateExistingPivot($this->student->id, ['receives_notifications' => false]);
+        $this->getJson($list, $headers)->assertJsonCount(0, 'data');
+        $owner->students()->updateExistingPivot($this->student->id, ['receives_notifications' => true]);
+        $headers = $login($other);
+        $this->getJson($list, $headers)->assertJsonCount(0, 'data');
+        $this->getJson("$base/day/2026-12-10", $headers)->assertNotFound();
+        $this->putJson("$list/$id/read", [], $headers)->assertNotFound();
     }
 }
