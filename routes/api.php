@@ -204,6 +204,7 @@ Route::middleware(['auth:api', 'account.active'])->group(function () {
     Route::prefix('school-imports')->middleware('can:importaciones.ver')->group(function () {
         Route::get('templates/{type}', [SchoolImportController::class, 'template']);
         Route::post('{type}', [SchoolImportController::class, 'store'])->middleware('throttle:10,1');
+        Route::post('{key}/confirm-family', [SchoolImportController::class, 'confirmFamily'])->whereUuid('key');
         Route::get('{key}', [SchoolImportController::class, 'show'])->whereUuid('key');
     });
 

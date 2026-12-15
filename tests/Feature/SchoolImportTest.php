@@ -2,7 +2,9 @@
 
 namespace Tests\Feature;
 
+use App\Jobs\ConfirmFamilyImport;
 use App\Jobs\ValidateSchoolImport;
+use App\Models\Person;
 use App\Models\User;
 use App\Services\Imports\SchoolTemplate;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -11,6 +13,7 @@ use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Testing\TestResponse;
 use Spatie\Permission\Models\Role;
 use Tests\TestCase;
 use ZipArchive;
@@ -199,6 +202,145 @@ class SchoolImportTest extends TestCase
         $this->getJson(self::API.$key)->assertJsonPath('data.status', 'needs_review')->assertJsonPath('data.issues.data.0.row_number', 5);
         $file = $this->file([[['DNI', '00000001', 'DNI', '00000002', 'padre', 'Sí', 'Sí'], ['DNI', '00000001', 'DNI', '00000003', 'madre', 'Sí', 'Sí']]], 'links');
         $key = $this->upload($file, 'links');
-        $this->getJson(self::API.$key)->assertJsonPath('data.summary.invalid', 1)->assertJsonPath('data.issues.data.0.row_number',6);
+        $this->getJson(self::API.$key)->assertJsonPath('data.summary.invalid', 1)->assertJsonPath('data.issues.data.0.row_number', 6);
+    }
+
+    private function familyFile(): UploadedFile
+    {
+        return $this->file([
+            [['DNI', '00000001', 'Lucía', 'Ejemplo', 'Prueba'], ['DNI', '00000002', 'Mateo', 'Ejemplo', 'Prueba']],
+            [['DNI', '00000003', 'José', 'Ejemplo', 'Familia']],
+            [['DNI', '00000001', 'DNI', '00000003', 'padre', 'Sí', 'Sí'], ['DNI', '00000002', 'DNI', '00000003', 'padre', 'Sí', 'No']],
+            [['DNI', '00000001', '2026', 'Secundaria', 'Primero', 'B', 'mañana', '2026-03-10'], ['DNI', '00000002', '2026', 'Secundaria', 'Primero', 'B', 'mañana', '2026-03-10']],
+        ], 'integral');
+    }
+
+    private function confirm(string $key): TestResponse
+    {
+        return $this->postJson(self::API.$key.'/confirm-family', ['confirm' => true]);
+    }
+
+    public function test_family_import_creates_two_siblings_one_guardian_and_no_enrollments_or_logins(): void
+    {
+        $this->login();
+        $users = User::count();
+        $key = $this->upload($this->familyFile(), 'integral');
+        $this->confirm($key)->assertOk()->assertJsonPath('data.status', 'families_imported');
+        $this->getJson(self::API.$key)->assertJsonPath('data.summary.family.people_created', 3)
+            ->assertJsonPath('data.summary.family.students_created', 2)->assertJsonPath('data.summary.family.guardians_created', 1)
+            ->assertJsonPath('data.summary.family.links_created', 2)->assertJsonPath('data.summary.pending_enrollments', 2);
+        $this->assertDatabaseCount('student_guardians', 2);
+        $this->assertSame(1, DB::table('student_guardians')->distinct()->count('guardian_id'));
+        $this->assertSame(1, DB::table('student_guardians')->where('receives_notifications', true)->count());
+        $this->assertSame(2, DB::table('import_rows')->whereNotNull('encrypted_payload')->count());
+        $this->assertDatabaseCount('users', $users);
+        $this->assertDatabaseCount('enrollments', 0);
+        $this->assertDatabaseHas('persons', ['document_number' => '00000001']);
+        $this->assertDatabaseHas('students', ['student_code' => 'A'.now()->format('y').'00002']);
+        $this->assertDatabaseHas('guardians', ['guardian_code' => 'P'.now()->format('y').'00001']);
+        $cards = DB::table('qr_cards')->orderBy('id')->pluck('uuid')->all();
+        $this->assertCount(2, array_unique($cards));
+        $this->confirm($key)->assertOk();
+        $other = $this->upload($this->familyFile(), 'integral');
+        $this->confirm($other)->assertOk();
+        $this->getJson(self::API.$other)->assertJsonPath('data.summary.family.students_reused', 2)
+            ->assertJsonPath('data.summary.family.links_reused', 2)->assertJsonPath('data.summary.family.guardians_reused', 1);
+        $this->assertSame($cards, DB::table('qr_cards')->orderBy('id')->pluck('uuid')->all());
+        $this->assertDatabaseCount('guardians', 1);
+        $this->assertDatabaseCount('student_guardians', 2);
+    }
+
+    public function test_family_import_adds_profile_to_existing_person_without_modifying_contact(): void
+    {
+        $this->login();
+        $p = Person::create(['document_type' => 'DNI', 'document_number' => '00001234', 'first_names' => 'Ana', 'paternal_surname' => 'Díaz', 'maternal_surname' => 'Gil', 'phone' => '999999999']);
+        $key = $this->upload($this->file([[['DNI', '00001234', 'ANA', 'Díaz', 'Gil']]]));
+        $this->confirm($key)->assertJsonPath('data.status', 'completed');
+        $this->assertDatabaseHas('students', ['person_id' => $p->id]);
+        $this->assertSame('999999999', $p->fresh()->phone);
+        $this->assertSame('Ana', $p->fresh()->first_names);
+        $other = $this->upload($this->file([[['DNI', '00001234', 'Rosa', 'Díaz', 'Gil']]], 'guardians'), 'guardians');
+        $this->confirm($other)->assertJsonPath('data.status', 'needs_review');
+        $this->assertDatabaseCount('guardians', 0);
+    }
+
+    public function test_family_import_reverts_all_changes_and_codes_on_broken_link(): void
+    {
+        $this->login();
+        $before = DB::table('institutional_code_sequences')->get()->toJson();
+        $key = $this->upload($this->file([
+            [['DNI', '00000001', 'Ana', 'Paz', 'Gil']],
+            [['DNI', '00000003', 'José', 'Gil', 'Paz']],
+            [['DNI', '00000001', 'DNI', '00000004', 'padre', 'Sí', 'Sí']],
+        ], 'integral'), 'integral');
+        $this->confirm($key)->assertJsonPath('data.status', 'needs_review');
+        $this->getJson(self::API.$key)->assertJsonPath('data.issues.data.0.sheet', 'Vinculaciones')->assertJsonPath('data.issues.data.0.row_number', 5);
+        foreach (['students', 'guardians', 'student_guardians', 'qr_cards'] as $table) {
+            $this->assertDatabaseCount($table, 0);
+        }
+        $this->assertDatabaseMissing('persons', ['document_number' => '00000001']);
+        $this->assertSame($before, DB::table('institutional_code_sequences')->get()->toJson());
+    }
+
+    public function test_family_import_protects_primary_and_existing_link_preferences(): void
+    {
+        $this->login();
+        $this->confirm($this->upload($this->familyFile(), 'integral'))->assertOk();
+        $this->confirm($this->upload($this->file([[['DNI', '00000004', 'Ana', 'Paz', 'Gil']]], 'guardians'), 'guardians'))->assertJsonPath('data.status', 'completed');
+        foreach (['00000003', '00000004'] as $number) {
+            $key = $this->upload($this->file([[['DNI', '00000001', 'DNI', $number, 'madre', 'Sí', 'No']]], 'links'), 'links');
+            $this->confirm($key)->assertJsonPath('data.status', 'needs_review');
+        }
+        $this->assertDatabaseCount('student_guardians', 2);
+        $this->assertDatabaseHas('student_guardians', ['relationship' => 'padre', 'is_primary' => true, 'receives_notifications' => true]);
+        $key = $this->upload($this->file([[['DNI', '00000001', 'DNI', '00000004', 'madre', 'No', 'Sí']]], 'links'), 'links');
+        $this->confirm($key)->assertJsonPath('data.status', 'completed');
+        $this->assertDatabaseCount('student_guardians', 3);
+    }
+
+    public function test_family_import_requires_owner_confirmation_valid_rows_and_current_permissions(): void
+    {
+        $owner = $this->login();
+        $key = $this->upload($this->familyFile(), 'integral');
+        $this->postJson(self::API.$key.'/confirm-family')->assertUnprocessable();
+        $this->login('administrador');
+        $this->confirm($key)->assertNotFound();
+        $this->actingAs($owner, 'api');
+        $invalid = $this->upload($this->file([[['DNI', '12', 'Ana', 'Paz', 'Gil']]]));
+        $this->confirm($invalid)->assertStatus(409);
+        Queue::fake();
+        $this->confirm($key)->assertStatus(202);
+        $this->confirm($key)->assertStatus(202);
+        Queue::assertPushed(ConfirmFamilyImport::class, 1);
+        Role::findByName('secretaria', 'api')->revokePermissionTo('apoderados.importar');
+        $id = DB::table('import_batches')->where('request_key', $key)->value('id');
+        app()->call([new ConfirmFamilyImport($id), 'handle']);
+        $this->assertDatabaseHas('import_batches', ['id' => $id, 'status' => 'failed']);
+        $this->assertDatabaseCount('students', 0);
+    }
+
+    public function test_family_import_rejects_expired_or_enrollment_only_batch(): void
+    {
+        $this->login();
+        $key = $this->upload($this->file([[['DNI', '00000001', '2026', 'Secundaria', 'Primero', 'B', 'mañana', '2026-03-10']]], 'enrollments'), 'enrollments');
+        $this->confirm($key)->assertUnprocessable();
+        $key = $this->upload($this->familyFile(), 'integral');
+        $this->travel(25)->hours();
+        $this->confirm($key)->assertStatus(410);
+    }
+
+    public function test_family_import_crosses_blocks_and_respects_historical_sequence(): void
+    {
+        $this->login();
+        $p = Person::create(['document_type' => 'DNI', 'document_number' => '98765000', 'first_names' => 'Iris', 'paternal_surname' => 'Ríos', 'maternal_surname' => 'Díaz']);
+        $prefix = 'A'.now()->format('y');
+        $p->student()->create(['student_code' => $prefix.'00120']);
+        $rows = [];
+        for ($i = 1; $i <= 205; $i++) {
+            $rows[] = ['DNI', sprintf('%08d', $i), 'Ana', 'Paz', 'Gil'];
+        }
+        $this->confirm($this->upload($this->file([$rows])))->assertJsonPath('data.status','completed');
+        $this->assertDatabaseHas('students',['student_code' => $prefix.'00325']);
+        $this->assertDatabaseCount('qr_cards',205);
     }
 }

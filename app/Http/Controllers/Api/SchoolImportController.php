@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Jobs\ConfirmFamilyImport;
 use App\Jobs\ValidateSchoolImport;
 use App\Services\Imports\SchoolTemplate;
 use Illuminate\Http\JsonResponse;
@@ -64,6 +65,42 @@ final class SchoolImportController
         return response()->json(['data' => ['key' => $key, 'type' => $type]], 202);
     }
 
+    public function confirmFamily(Request $request, string $key): JsonResponse
+    {
+        $request->validate(['confirm' => 'required|accepted']);
+        $id = DB::transaction(function () use ($request, $key) {
+            $batch = DB::table('import_batches')->where('request_key', $key)
+                ->where('created_by', $request->user()->id)->lockForUpdate()->first();
+            abort_unless($batch, 404);
+            $this->authorizeType($request, $batch->type);
+            abort_if($batch->type === 'enrollments', 422, 'Este archivo solo contiene matrículas.');
+            if (in_array($batch->status, ['importing_family', 'families_imported', 'completed'], true)) {
+                return null;
+            }
+            abort_if($batch->purge_at && now()->gte($batch->purge_at), 410, 'Carga vencida. Sube el archivo de nuevo.');
+            abort_unless($batch->status === 'ready', 409, 'Se requiere una validación sin observaciones.');
+            abort_unless(DB::table('import_rows')->where('import_batch_id', $batch->id)
+                ->whereIn('sheet', ['Estudiantes', 'Apoderados', 'Vinculaciones'])->exists(), 422, 'No hay filas de familias.');
+            DB::table('import_batches')->where('id', $batch->id)->update([
+                'status' => 'importing_family', 'finished_at' => null, 'updated_at' => now(),
+            ]);
+
+            return $batch->id;
+        }, 3);
+        if ($id !== null) {
+            try {
+                Bus::dispatch(new ConfirmFamilyImport($id));
+            } catch (Throwable $e) {
+                DB::table('import_batches')->where('id', $id)->where('status', 'importing_family')
+                    ->update(['status' => 'ready', 'updated_at' => now()]);
+                throw $e;
+            }
+        }
+        $status = DB::table('import_batches')->where('request_key', $key)->value('status');
+
+        return response()->json(['data' => ['key' => $key, 'status' => $status]], $status === 'importing_family' ? 202 : 200);
+    }
+
     public function show(Request $request, string $key): JsonResponse
     {
         $batch = DB::table('import_batches')->where('request_key', $key)->where('created_by', $request->user()->id)->first();
@@ -81,7 +118,7 @@ final class SchoolImportController
         }
 
         return response()->json(['data' => ['key' => $key, 'type' => $batch->type, 'status' => $batch->status,
-            'processed' => $batch->processed_rows, 'total' => $batch->total_rows, 'summary' => json_decode($batch->summary ?? 'null',true),
+            'processed' => $batch->processed_rows, 'total' => $batch->total_rows, 'summary' => json_decode($batch->summary ?? 'null', true),
             'issues' => $issues]], 200, ['Cache-Control' => 'private, no-store']);
     }
 }

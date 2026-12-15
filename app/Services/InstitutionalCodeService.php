@@ -20,6 +20,15 @@ class InstitutionalCodeService
         InstitutionalCodeType $type,
         ?int $year = null
     ): string {
+        return $this->reserve($type, 1, $year)[0];
+    }
+
+    /** Reserva un bloque en la misma transacción que dará de alta los perfiles. */
+    public function reserve(InstitutionalCodeType $type, int $count, ?int $year = null): array
+    {
+        if ($count < 1 || $count > self::MAX_SEQUENCE) {
+            throw new RuntimeException('Cantidad de códigos inválida.');
+        }
         $year ??= (int) now()->year;
 
         if ($year < 2000 || $year > 2099) {
@@ -31,6 +40,7 @@ class InstitutionalCodeService
 
         return DB::transaction(function () use (
             $type,
+            $count,
             $year
         ) {
             $sequenceKey = [
@@ -83,7 +93,8 @@ class InstitutionalCodeService
 
             $nextNumber = max((int) $sequence->last_number, $lastExisting) + 1;
 
-            if ($nextNumber > self::MAX_SEQUENCE) {
+            $lastNumber = $nextNumber + $count - 1;
+            if ($lastNumber > self::MAX_SEQUENCE) {
                 throw new RuntimeException(
                     'Se agotaron los correlativos '
                     . 'disponibles para este tipo y año.'
@@ -93,27 +104,14 @@ class InstitutionalCodeService
             DB::table('institutional_code_sequences')
                 ->where('id', $sequence->id)
                 ->update([
-                    'last_number' => $nextNumber,
+                    'last_number' => $lastNumber,
                     'updated_at' => now(),
                 ]);
 
-            $prefix = $type->prefix();
-
-            $shortYear = substr(
-                (string) $year,
-                -2
+            return array_map(
+                fn (int $number) => $prefixWithYear.str_pad((string) $number, 5, '0', STR_PAD_LEFT),
+                range($nextNumber, $lastNumber)
             );
-
-            $correlative = str_pad(
-                (string) $nextNumber,
-                5,
-                '0',
-                STR_PAD_LEFT
-            );
-
-            return $prefix
-                . $shortYear
-                . $correlative;
         }, 3);
     }
 }

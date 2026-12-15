@@ -43,7 +43,7 @@ Artisan::command('acceso:rol {email} {rol} {--retirar}', function () {
 Artisan::command('school-imports:purge', function () {
     $expired = \Illuminate\Support\Facades\DB::table('import_batches')
         ->where('purge_at', '<=', now())
-        ->whereIn('status', ['uploaded', 'validating', 'ready', 'needs_review', 'failed'])
+        ->whereIn('status', ['uploaded', 'validating', 'ready', 'needs_review', 'failed', 'completed', 'families_imported'])
         ->where('updated_at', '<=', now()->subMinutes(10))
         ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('enrollment_batches')
             ->whereColumn('import_batch_id', 'import_batches.id'));
