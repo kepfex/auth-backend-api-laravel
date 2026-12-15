@@ -2,22 +2,25 @@
 
 namespace App\Services\User;
 
+use App\Services\Attendance\Reports\ReportPermissions;
+
 final class SchoolRoles
 {
     public const CLOSURE_READ = ['cierres.ver', 'cierres.simular', 'cierres.ver_errores'];
 
     public static function prerequisites(string $role): array
     {
+        $reports = ReportPermissions::requirements($role);
         if ($role === 'direccion') {
-            return ['cierres.simular' => 'cierres.ver', 'cierres.ver_errores' => 'cierres.ver'];
+            return $reports + ['cierres.simular' => 'cierres.ver', 'cierres.ver_errores' => 'cierres.ver'];
         }
 
-        return $role === 'auxiliar' ? [
+        return $reports + ($role === 'auxiliar' ? [
             'asistencia.asignada' => 'asignaciones.propias',
             'asistencia.registrar_manual' => 'asistencia.asignada',
             'justificaciones.ver' => 'asistencia.asignada',
             'justificaciones.crear' => 'asistencia.asignada',
-        ] : [];
+        ] : []);
     }
 
     /** Permisos iniciales y límite de cada función institucional. */
@@ -35,7 +38,7 @@ final class SchoolRoles
         $oversight = ['personal.ver', 'asignaciones.ver', 'asistencia.ver', ...self::CLOSURE_READ];
 
         return [
-            'administrador' => [
+            'administrador' => [...ReportPermissions::forRole('administrador'),
                 ...$school, ...$office, ...$oversight,
                 'cierres.ejecutar', 'cierres.reprocesar',
                 'configuracion.gestionar', 'aulas.gestionar', 'horarios.gestionar',
@@ -43,9 +46,9 @@ final class SchoolRoles
                 'estudiantes.eliminar', 'usuarios.crear', 'usuarios.ver',
                 'usuarios.estado', 'usuarios.restablecer_clave', 'usuarios.asignar_roles', 'roles.ver', 'roles.gestionar',
             ],
-            'direccion' => [...$school, ...$oversight],
-            'secretaria' => [...$school, ...$office],
-            'auxiliar' => [
+            'direccion' => [...ReportPermissions::forRole('direccion'), ...$school, ...$oversight],
+            'secretaria' => [...ReportPermissions::forRole('secretaria'), ...$school, ...$office],
+            'auxiliar' => [...ReportPermissions::forRole('auxiliar'),
                 'catalogos.ver', 'asignaciones.propias', 'asistencia.asignada',
                 'asistencia.registrar_manual', 'justificaciones.ver', 'justificaciones.crear',
             ],

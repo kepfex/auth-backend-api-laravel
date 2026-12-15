@@ -60,7 +60,11 @@ class RoleMatrixTest extends TestCase
     {
         $this->actingAs(User::factory()->create()->assignRole('administrador'), 'api');
         $row = collect($this->getJson('/api/role-matrix')->assertOk()->json('data'))->firstWhere('name', 'auxiliar');
-        $this->assertCount(4, $row['requires']);
+        $this->assertSame('asistencia.asignada', $row['requires']['asistencia.registrar_manual']);
+        $this->assertSame('asignaciones.propias', $row['requires']['asistencia.asignada']);
+        $this->assertSame('asistencia.asignada', $row['requires']['justificaciones.crear']);
+        $this->assertSame('asistencia.asignada', $row['requires']['justificaciones.ver']);
+        $this->assertSame('reportes.asignados', $row['requires']['reportes.ver']);
         $path = '/api/role-matrix/auxiliar';
         $before = $row['permissions'];
         foreach ($row['requires'] as $permission => $required) {

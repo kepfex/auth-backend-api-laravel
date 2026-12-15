@@ -2,6 +2,7 @@
 
 namespace Database\Seeders;
 
+use App\Services\Attendance\Reports\ReportPermissions;
 use App\Services\User\SchoolRoles;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\DB;
@@ -17,6 +18,8 @@ class RolePermissionSeeder extends Seeder
         $registrar = app(PermissionRegistrar::class);
         $registrar->forgetCachedPermissions();
         DB::transaction(function () use ($roles) {
+            // No restaurar permisos de reportes retirados desde la matriz.
+            $installReports = ! Permission::where('guard_name', 'api')->where('name', 'like', 'reportes.%')->exists();
             // Solo instalar los permisos de cierre una vez en una Dirección ya existente.
             $installClosures = ! Permission::where('guard_name', 'api')
                 ->whereIn('name', SchoolRoles::CLOSURE_READ)->exists();
@@ -30,8 +33,14 @@ class RolePermissionSeeder extends Seeder
                 $role = Role::findOrCreate($name, 'api');
                 if ($role->wasRecentlyCreated || $name === 'administrador') {
                     $role->givePermissionTo($models);
-                } elseif ($name === 'direccion' && $installClosures) {
+
+                    continue;
+                }
+                if ($name === 'direccion' && $installClosures) {
                     $role->givePermissionTo(SchoolRoles::CLOSURE_READ);
+                }
+                if ($installReports && ($name !== 'auxiliar' || $role->hasPermissionTo('asignaciones.propias'))) {
+                    $role->givePermissionTo(ReportPermissions::forRole($name));
                 }
             }
         });
