@@ -3,13 +3,9 @@
 namespace App\Http\Requests\Enrollment;
 
 use App\Enums\EnrollmentStatus;
-use App\Models\Enrollment;
-use App\Models\GradeSection;
-use App\Models\Student;
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
-use Illuminate\Validation\Validator;
 
 class StoreEnrollmentRequest extends FormRequest
 {
@@ -62,78 +58,6 @@ class StoreEnrollmentRequest extends FormRequest
                 'string',
                 'max:2000',
             ],
-        ];
-    }
-
-    public function after(): array
-    {
-        return [
-            function (Validator $validator) {
-                if ($validator->errors()->isNotEmpty()) {
-                    return;
-                }
-
-                $gradeSection = GradeSection::query()
-                    ->select([
-                        'id',
-                        'academic_year_id',
-                        'is_active',
-                    ])
-                    ->find($this->integer('grade_section_id'));
-
-                if (!$gradeSection) {
-                    return;
-                }
-
-                if (
-                    $gradeSection->academic_year_id !==
-                    $this->integer('academic_year_id')
-                ) {
-                    $validator->errors()->add(
-                        'grade_section_id',
-                        'El aula seleccionada no pertenece al año académico indicado.'
-                    );
-                }
-
-                if (!$gradeSection->is_active) {
-                    $validator->errors()->add(
-                        'grade_section_id',
-                        'El aula seleccionada no se encuentra activa.'
-                    );
-                }
-
-                $alreadyEnrolled = Enrollment::query()
-                    ->where('student_id', $this->integer('student_id'))
-                    ->where(
-                        'academic_year_id',
-                        $this->integer('academic_year_id')
-                    )
-                    ->exists();
-
-                if ($alreadyEnrolled) {
-                    $validator->errors()->add(
-                        'student_id',
-                        'El estudiante ya cuenta con una matrícula para el año académico seleccionado.'
-                    );
-                }
-
-                $student = Student::query()
-                    ->select([
-                        'id',
-                        'status',
-                    ])
-                    ->find($this->integer('student_id'));
-
-                if (
-                    $student &&
-                    !in_array($student->status, ['activo'], true)
-                ) {
-                    $validator->errors()->add(
-                        'student_id',
-                        'El estudiante no se encuentra habilitado para una nueva matrícula.'
-                    );
-                }
-            },
         ];
     }
 

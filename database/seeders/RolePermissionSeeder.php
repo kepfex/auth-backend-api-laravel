@@ -18,6 +18,10 @@ class RolePermissionSeeder extends Seeder
         $registrar = app(PermissionRegistrar::class);
         $registrar->forgetCachedPermissions();
         DB::transaction(function () use ($roles) {
+            $newBulk = array_diff(
+                ['importaciones.ver', ...array_keys(SchoolRoles::BULK_REQUIREMENTS)],
+                Permission::where('guard_name', 'api')->pluck('name')->all()
+            );
             // No restaurar permisos de reportes retirados desde la matriz.
             $installReports = ! Permission::where('guard_name', 'api')->where('name', 'like', 'reportes.%')->exists();
             // Solo instalar los permisos de cierre una vez en una Dirección ya existente.
@@ -35,6 +39,13 @@ class RolePermissionSeeder extends Seeder
                     $role->givePermissionTo($models);
 
                     continue;
+                }
+                // En instalaciones existentes, respetar las restricciones de la matriz.
+                foreach (array_intersect($newBulk, $permissions) as $permission) {
+                    $required = SchoolRoles::BULK_REQUIREMENTS[$permission] ?? null;
+                    if (!$required || $role->hasPermissionTo($required)) {
+                        $role->givePermissionTo($permission);
+                    }
                 }
                 if ($name === 'direccion' && $installClosures) {
                     $role->givePermissionTo(SchoolRoles::CLOSURE_READ);

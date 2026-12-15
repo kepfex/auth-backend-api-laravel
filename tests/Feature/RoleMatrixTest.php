@@ -45,10 +45,10 @@ class RoleMatrixTest extends TestCase
         $staff = User::factory()->create()->assignRole('secretaria');
         $this->actingAs($admin, 'api');
         $before = Role::findByName('secretaria', 'api')->permissions->pluck('name')->all();
-        $after = array_values(array_diff($before, ['estudiantes.crear']));
+        $after = array_values(array_diff($before, ['estudiantes.crear', 'estudiantes.importar']));
         $path = '/api/role-matrix/secretaria';
         $this->putJson($path, ['previous' => $before, 'permissions' => $after])
-            ->assertOk()->assertJsonPath('data.removed', ['estudiantes.crear']);
+            ->assertOk()->assertJsonPath('data.removed', ['estudiantes.crear', 'estudiantes.importar']);
         $this->putJson($path, ['previous' => $before, 'permissions' => []])->assertStatus(409);
         $this->seed(RolePermissionSeeder::class);
         $this->actingAs($staff->fresh(), 'api')->postJson('/api/students')->assertForbidden();

@@ -2,7 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
-use App\Enums\EnrollmentStatus;
+use App\Services\Enrollment\EnrollmentService;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Enrollment\IndexEnrollmentRequest;
 use App\Http\Requests\Enrollment\StoreEnrollmentRequest;
@@ -231,20 +231,9 @@ class EnrollmentController extends Controller
     /**
      * Registrar una matrícula.
      */
-    public function store(StoreEnrollmentRequest $request): EnrollmentResource
+    public function store(StoreEnrollmentRequest $request, EnrollmentService $service): EnrollmentResource
     {
-        $data = $request->validated();
-
-        /*
-        |--------------------------------------------------------------------------
-        | Estado por defecto
-        |--------------------------------------------------------------------------
-        */
-
-        $data['status'] ??= EnrollmentStatus::Enrolled->value;
-
-        $enrollment = Enrollment::create($data);
-
+        $enrollment = $service->create($request->validated());
         $enrollment->load(self::RELATIONS);
 
         return new EnrollmentResource($enrollment);
@@ -266,12 +255,9 @@ class EnrollmentController extends Controller
      * student_id y academic_year_id son inmutables porque
      * UpdateEnrollmentRequest no permite recibirlos.
      */
-    public function update(UpdateEnrollmentRequest $request, Enrollment $enrollment): EnrollmentResource
+    public function update(UpdateEnrollmentRequest $request, Enrollment $enrollment, EnrollmentService $service): EnrollmentResource
     {
-        $enrollment->update(
-            $request->validated()
-        );
-
+        $enrollment = $service->update($enrollment, $request->validated());
         $enrollment->load(self::RELATIONS);
 
         return new EnrollmentResource($enrollment);
