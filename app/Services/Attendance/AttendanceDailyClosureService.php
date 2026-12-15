@@ -18,6 +18,7 @@ use Throwable;
 final class AttendanceDailyClosureService
 {
     public function __construct(
+        private readonly AttendanceClosureAudit $audit,
         private readonly AttendanceClosurePolicy $policy,
         private readonly AttendanceDayStatusService $statuses,
     ) {}
@@ -30,26 +31,41 @@ final class AttendanceDailyClosureService
         }
         $day = CarbonImmutable::parse($date->toDateString(), config('app.timezone'));
         $cutoff = CarbonImmutable::now(config('app.timezone'));
-        $summary = new DailyClosureSummary($day->toDateString(), $classroomId);
-        $candidates = Enrollment::query()->select('id')
-            ->whereHas('academicYear', fn ($q) => $q->whereDate('start_date', '<=', $summary->date)
-                ->whereDate('end_date', '>=', $summary->date))
-            ->when($classroomId !== null, fn ($q) => $q->where('grade_section_id', $classroomId));
+        $startNs = hrtime(true);
+        $runId = $this->audit->start($day->toDateString(), $classroomId, $actor, $cutoff);
+        $summary = new DailyClosureSummary($day->toDateString(), $classroomId, $runId);
+        try {
+            $candidates = Enrollment::query()->select('id', 'grade_section_id')
+                ->whereHas('academicYear', fn ($q) => $q->whereDate('start_date', '<=', $summary->date)
+                    ->whereDate('end_date', '>=', $summary->date))
+                ->when($classroomId !== null, fn ($q) => $q->where('grade_section_id', $classroomId));
 
-        foreach ($candidates->lazyById(100) as $candidate) {
-            try {
-                // Mantener el mismo orden de bloqueo que el registro QR y manual.
-                $outcome = DB::transaction(fn () => $this->process(
-                    $candidate->id, $day, $cutoff, $classroomId, $actor
-                ), 3);
-            } catch (Throwable $exception) {
-                report($exception);
-                $summary->failed($candidate->id);
+            foreach ($candidates->lazyById(100) as $candidate) {
+                try {
+                    $outcome = DB::transaction(function () use ($candidate, $day, $cutoff, $actor, $runId) {
+                        $result = $this->process($candidate->id, $day, $cutoff, $candidate->grade_section_id, $actor);
+                        $this->audit->record($runId, $candidate, $result);
 
-                continue;
+                        return $result;
+                    }, 3);
+                } catch (Throwable $exception) {
+                    report($exception);
+                    // La transacción anterior se revirtió. Si tampoco podemos auditar el fallo, detener el lote.
+                    DB::transaction(fn () => $this->audit->record($runId, $candidate, null), 3);
+                    $summary->failed($candidate->id);
+
+                    continue;
+                }
+                $summary->record($candidate->id, $outcome);
             }
-            // Contabilizar una sola vez después de confirmar la transacción.
-            $summary->record($candidate->id, $outcome);
+            $this->audit->finish($runId, $startNs);
+        } catch (Throwable $error) {
+            try {
+                $this->audit->finish($runId, $startNs, aborted: true);
+            } catch (Throwable $auditError) {
+                report($auditError);
+            }
+            throw $error;
         }
 
         return $summary;

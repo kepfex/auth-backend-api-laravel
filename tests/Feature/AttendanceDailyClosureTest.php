@@ -3,6 +3,8 @@
 namespace Tests\Feature;
 
 use App\Models\AttendanceCalendarException;
+use App\Models\AttendanceClosureItem;
+use App\Models\AttendanceClosureRun;
 use App\Models\AttendanceDay;
 use App\Models\AttendanceSchedule;
 use App\Models\Enrollment;
@@ -239,5 +241,116 @@ class AttendanceDailyClosureTest extends TestCase
         $this->assertSame(['already_closed' => 101], $this->service->close($this->date)->skippedByReason);
         $this->assertDatabaseCount('attendance_days', 101);
         $this->assertDatabaseCount('attendance_marks', 0);
+    }
+
+    public function test_audit_records_manual_scope_duration_and_per_enrollment_results(): void
+    {
+        $actor = User::factory()->create();
+        $full = $this->marked(2);
+        $partial = $this->marked(1);
+        $absent = $this->enroll();
+        $retired = $this->enroll();
+        $retired->update(['status' => 'retirado']);
+        $this->enroll()->update(['enrollment_date' => '2026-12-11']);
+        $summary = $this->service->close($this->date, $this->room->id, $actor);
+        $run = AttendanceClosureRun::findOrFail($summary->runId);
+        $this->assertSame('completed', $run->status);
+        $this->assertSame('manual', $run->source);
+        $this->assertTrue($run->executedBy->is($actor));
+        $this->assertTrue($run->classroom->is($this->room));
+        $this->assertSame('2026-12-10', $run->attendance_date->toDateString());
+        $this->assertTrue($run->finished_at->gte($run->started_at));
+        $this->assertGreaterThanOrEqual(0, $run->duration_ms);
+        $this->assertSame([5, 1, 1, 1, 2, 1, 0], [
+            $run->total_enrollments, $run->present_count, $run->partial_count,
+            $run->absent_count, $run->skipped_count, $run->review_count, $run->failed_count,
+        ]);
+        $items = $run->items->keyBy('enrollment_id');
+        $this->assertCount(5, $items);
+        $this->assertSame('present', $items[$full->enrollment_id]->outcome);
+        $this->assertSame('partial', $items[$partial->enrollment_id]->outcome);
+        $this->assertSame('absent', $items[$absent->id]->outcome);
+        $this->assertSame('skipped', $items[$retired->id]->outcome);
+        $this->assertSame('enrollment_review', $items[$retired->id]->reason);
+        $this->assertTrue($items[$retired->id]->requires_review);
+        $this->assertTrue($items[$retired->id]->recorded_at->isSameDay($this->date));
+        $this->assertSame(1, $run->items()->where('requires_review', true)->count());
+    }
+
+    public function test_audit_repeat_has_its_own_history_and_no_duplicate_closure(): void
+    {
+        $this->enroll();
+        $first = $this->service->close($this->date);
+        $second = $this->service->close($this->date);
+        $this->assertNotSame($first->runId, $second->runId);
+        $this->assertDatabaseCount('attendance_days', 1);
+        $this->assertDatabaseCount('attendance_closure_items', 2);
+        $this->assertDatabaseHas('attendance_closure_runs', [
+            'id' => $first->runId, 'source' => 'automatic', 'executed_by_user_id' => null,
+            'grade_section_id' => null, 'absent_count' => 1, 'skipped_count' => 0,
+        ]);
+        $this->assertDatabaseHas('attendance_closure_runs', [
+            'id' => $second->runId, 'absent_count' => 0, 'skipped_count' => 1, 'review_count' => 0,
+        ]);
+        $this->assertDatabaseHas('attendance_closure_items', [
+            'run_id' => $second->runId, 'reason' => 'already_closed', 'requires_review' => false,
+        ]);
+    }
+
+    public function test_audit_empty_run_finishes_with_zero_counts(): void
+    {
+        $summary = $this->service->close($this->date);
+        $run = AttendanceClosureRun::findOrFail($summary->runId);
+        $this->assertSame('completed', $run->status);
+        $this->assertSame(0, $run->total_enrollments);
+        $this->assertNotNull($run->finished_at);
+        $this->assertCount(0, $run->items);
+    }
+
+    public function test_audit_failure_to_save_item_rolls_back_day_and_keeps_safe_reason(): void
+    {
+        $first = $this->enroll();
+        $this->enroll();
+        AttendanceClosureItem::creating(function (AttendanceClosureItem $item) use ($first) {
+            if ($item->enrollment_id === $first->id && $item->outcome !== 'failed') {
+                throw new \RuntimeException('Detalle privado de prueba');
+            }
+        });
+        $summary = $this->service->close($this->date);
+        $run = AttendanceClosureRun::findOrFail($summary->runId);
+        $this->assertSame('completed_with_errors', $run->status);
+        $this->assertSame([$first->id], $summary->failedIds);
+        $this->assertSame([2, 1, 1], [$run->total_enrollments, $run->failed_count, $run->absent_count]);
+        $this->assertDatabaseMissing('attendance_days', ['enrollment_id' => $first->id]);
+        $this->assertDatabaseHas('attendance_closure_items', [
+            'enrollment_id' => $first->id, 'outcome' => 'failed', 'reason' => 'enrollment_failed',
+        ]);
+        $this->assertStringNotContainsString('Detalle privado', $run->load('items')->toJson());
+    }
+
+    public function test_audit_interruption_preserves_committed_progress_and_stops_batch(): void
+    {
+        $this->enroll();
+        $second = $this->enroll();
+        $this->enroll();
+        AttendanceClosureItem::creating(function (AttendanceClosureItem $item) use ($second) {
+            if ($item->enrollment_id === $second->id) {
+                throw new \RuntimeException('Auditoría interrumpida');
+            }
+        });
+        try {
+            $this->service->close($this->date);
+            $this->fail('El cierre debió detenerse.');
+        } catch (\RuntimeException $error) {
+            $this->assertSame('Auditoría interrumpida', $error->getMessage());
+        }
+        $run = AttendanceClosureRun::sole();
+        $this->assertSame('failed', $run->status);
+        $this->assertSame('run_interrupted', $run->error_code);
+        $this->assertNotNull($run->finished_at);
+        $this->assertSame(1, $run->total_enrollments);
+        $this->assertSame(1, $run->absent_count);
+        $this->assertCount(1, $run->items);
+        $this->assertDatabaseCount('attendance_days', 1);
     }
 }

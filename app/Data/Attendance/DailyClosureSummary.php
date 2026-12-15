@@ -28,6 +28,7 @@ final class DailyClosureSummary
     public function __construct(
         public readonly string $date,
         public readonly ?int $classroomId,
+        public readonly ?int $runId = null,
     ) {}
 
     public function record(int $id, AttendanceDayStatus|string $outcome): void
@@ -35,10 +36,7 @@ final class DailyClosureSummary
         if (is_string($outcome)) {
             $this->skipped++;
             $this->skippedByReason[$outcome] = ($this->skippedByReason[$outcome] ?? 0) + 1;
-            if (! in_array($outcome, [
-                'waiting', 'already_closed', 'future_date', 'non_working_day', 'no_events',
-                'before_enrollment', 'outside_academic_year',
-            ], true)) {
+            if (self::requiresReview($outcome)) {
                 $this->issues[$id] = $outcome;
             }
         } else {
@@ -50,6 +48,14 @@ final class DailyClosureSummary
             };
         }
         $this->evaluated++;
+    }
+
+    public static function requiresReview(string $reason): bool
+    {
+        return ! in_array($reason, [
+            'waiting', 'already_closed', 'future_date', 'non_working_day', 'no_events',
+            'before_enrollment', 'outside_academic_year',
+        ], true);
     }
 
     public function failed(int $id): void
