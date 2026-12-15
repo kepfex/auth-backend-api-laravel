@@ -18,6 +18,7 @@ use App\Http\Controllers\Api\EmployeeController;
 use App\Http\Controllers\Api\EmployeePositionController;
 use App\Http\Controllers\Api\EnrollmentContinuityController;
 use App\Http\Controllers\Api\EnrollmentController;
+use App\Http\Controllers\Api\EnrollmentDraftController;
 use App\Http\Controllers\Api\GradeController;
 use App\Http\Controllers\Api\GradeSectionController;
 use App\Http\Controllers\Api\GuardianController;
@@ -204,6 +205,12 @@ Route::middleware(['auth:api', 'account.active'])->group(function () {
             Route::get('years', [EnrollmentContinuityController::class, 'years']);
             Route::get('classrooms', [EnrollmentContinuityController::class, 'classrooms']);
             Route::post('preview', [EnrollmentContinuityController::class, 'preview']);
+            Route::get('drafts', [EnrollmentDraftController::class, 'index']);
+            Route::post('drafts', [EnrollmentDraftController::class, 'store']);
+            Route::get('drafts/{id}', [EnrollmentDraftController::class, 'show'])->whereNumber('id');
+            Route::put('drafts/{id}', [EnrollmentDraftController::class, 'update'])->whereNumber('id');
+            Route::delete('drafts/{id}', [EnrollmentDraftController::class, 'destroy'])->whereNumber('id');
+            Route::post('drafts/{id}/confirm', [EnrollmentDraftController::class, 'confirm'])->whereNumber('id');
         });
 
     Route::apiResource('enrollments', EnrollmentController::class)

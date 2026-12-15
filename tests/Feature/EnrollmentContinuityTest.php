@@ -9,6 +9,7 @@ use App\Models\Person;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use Spatie\Permission\Models\Role;
 use Tests\TestCase;
 
@@ -211,7 +212,7 @@ class EnrollmentContinuityTest extends TestCase
         for ($i = 0; $i < 49; $i++) {
             $this->entry();
         }
-        $this->assertSame($one,$measure());
+        $this->assertSame($one, $measure());
     }
 
     public function test_manual_shift_and_section_override_with_pending_and_excluded_students(): void
@@ -236,5 +237,151 @@ class EnrollmentContinuityTest extends TestCase
         $items[1]['grade_section_id'] = $other->id;
         $this->postJson(self::URL, $this->payload($items))->assertUnprocessable()
             ->assertJsonValidationErrors('items.1.grade_section_id');
+    }
+
+    private const DRAFTS = self::BASE.'drafts';
+
+    private function plan(array $decisions = ['promote']): array
+    {
+        $items = [];
+        foreach ($decisions as $decision) {
+            $items[] = ['source_enrollment_id' => $this->entry()->id, 'decision' => $decision];
+        }
+
+        return $this->payload($items) + ['enrollment_date' => '2026-03-11'];
+    }
+
+    private function draft(array $data): array
+    {
+        return $this->postJson(self::DRAFTS, $data)->assertCreated()->assertJsonPath('data.status', 'draft')->json('data');
+    }
+
+    public function test_draft_redistributes_and_confirms_only_selected_students_once(): void
+    {
+        $this->login();
+        $this->target->update(['capacity' => 1]);
+        $plan = $this->plan([...array_fill(0, 22, 'promote'), 'repeat', 'not_continuing', 'not_continuing']);
+        $draft = $this->draft($plan);
+        $url = self::DRAFTS.'/'.$draft['id'];
+        $this->getJson(self::DRAFTS)->assertJsonCount(1, 'data');
+        $this->getJson($url)->assertJsonCount(25, 'data.items');
+        $this->assertDatabaseCount('enrollments', 25);
+        $a = $this->room('SEC-02', 'A');
+        $plan['items'][0]['grade_section_id'] = $plan['items'][1]['grade_section_id'] = $a->id;
+        $plan['version'] = $draft['version'];
+        $version = $this->putJson($url, $plan)->assertOk()->json('data.version');
+        $this->assertNotSame($draft['version'], $version);
+        $this->putJson($url, $plan)->assertStatus(409);
+        $this->postJson($url.'/confirm', ['confirm' => true, 'version' => $draft['version']])->assertStatus(409);
+        $this->postJson($url.'/confirm', ['version' => $version])->assertUnprocessable();
+        $body = ['confirm' => true, 'version' => $version];
+        $this->postJson($url.'/confirm', $body + ['items' => []])->assertUnprocessable();
+        $result = $this->postJson($url.'/confirm', $body)->assertOk()->assertJsonPath('data.summary.created', 23)
+            ->assertJsonPath('data.summary.not_continuing', 2)->assertJsonPath('data.status', 'completed')->json('data');
+        $this->postJson($url.'/confirm', $body)->assertOk()->assertJsonPath('data', $result);
+        $this->getJson($url)->assertJsonPath('data.summary.created', 23);
+        $this->getJson(self::DRAFTS)->assertJsonCount(0, 'data');
+        $this->deleteJson($url, ['version' => $version])->assertStatus(409);
+        $this->assertDatabaseCount('enrollments', 48);
+        $this->assertSame(20, $this->target->enrollments()->count());
+        $this->assertSame(2, $a->enrollments()->count());
+        $this->assertSame(1, $this->room('SEC-01')->enrollments()->count());
+        $this->assertSame(25, $this->source->enrollments()->where('status', 'culminado')->count());
+    }
+
+    public function test_draft_is_private_and_discarding_it_does_not_change_enrollments(): void
+    {
+        $this->login();
+        $owner = auth('api')->user();
+        $plan = $this->plan();
+        $draft = $this->draft($plan);
+        $url = self::DRAFTS.'/'.$draft['id'];
+        $v = ['version' => $draft['version']];
+        $this->login();
+        $this->getJson(self::DRAFTS)->assertJsonCount(0, 'data');
+        $this->getJson($url)->assertNotFound();
+        $this->putJson($url, $plan + $v)->assertNotFound();
+        $this->deleteJson($url, $v)->assertNotFound();
+        $this->postJson($url.'/confirm', $v + ['confirm' => true])->assertNotFound();
+        $this->login('auxiliar');
+        $this->postJson(self::DRAFTS, $plan)->assertForbidden();
+        $this->actingAs($owner, 'api')->deleteJson($url, $v)->assertNoContent();
+        $this->assertDatabaseCount('enrollment_batch_items', 0);
+        $this->assertDatabaseCount('enrollment_batches', 0);
+        $this->assertDatabaseCount('enrollments', 1);
+    }
+
+    public function test_draft_never_adds_unreviewed_students(): void
+    {
+        $this->login();
+        $plan = $this->plan(['promote', 'pending', 'exclude']);
+        $partial = $plan;
+        array_pop($partial['items']);
+        $this->postJson(self::DRAFTS, $partial)->assertUnprocessable();
+        $draft = $this->draft($plan);
+        $this->entry();
+        $this->postJson(self::DRAFTS.'/'.$draft['id'].'/confirm', ['confirm' => true, 'version' => $draft['version']])->assertStatus(409);
+        $this->assertDatabaseCount('enrollments', 4);
+    }
+
+    public function test_draft_rechecks_conflicts_before_confirmation(): void
+    {
+        $this->login();
+        $draft = $this->draft($this->plan(['promote', 'promote']));
+        $url = self::DRAFTS.'/'.$draft['id'];
+        $this->target->enrollments()->create(['academic_year_id' => $this->target->academic_year_id,
+            'student_id' => $draft['items'][1]['student_id'], 'enrollment_date' => '2026-03-10', 'status' => 'matriculado']);
+        $this->postJson($url.'/confirm', ['confirm' => true, 'version' => $draft['version']])->assertUnprocessable();
+        $this->getJson($url)->assertJsonPath('data.status', 'draft');
+        $this->assertDatabaseCount('enrollments', 3);
+    }
+
+    public function test_draft_skips_pending_and_excluded_and_rejects_empty_confirmation(): void
+    {
+        $this->login();
+        $plan = $this->plan(['pending', 'exclude']);
+        $draft = $this->draft($plan);
+        $url = self::DRAFTS.'/'.$draft['id'];
+        $this->postJson($url.'/confirm', ['confirm' => true, 'version' => $draft['version']])->assertUnprocessable();
+        $plan['items'][] = ['source_enrollment_id' => $this->entry()->id, 'decision' => 'promote'];
+        $draft = $this->draft($plan);
+        $this->postJson(self::DRAFTS.'/'.$draft['id'].'/confirm', ['confirm' => true, 'version' => $draft['version']])
+            ->assertOk()->assertJsonPath('data.summary.created', 1);
+        $this->assertDatabaseCount('enrollments', 4);
+    }
+
+    public function test_draft_rolls_back_first_enrollment_if_second_fails(): void
+    {
+        $this->login();
+        $draft = $this->draft($this->plan(['promote', 'promote']));
+        $counter = 0;
+        $dispatcher = Enrollment::getEventDispatcher();
+        Enrollment::setEventDispatcher(clone $dispatcher);
+        try {
+            Enrollment::creating(function () use (&$counter) {
+                if (++$counter === 2) {
+                    throw ValidationException::withMessages(['items' => 'Fallo simulado']);
+                }
+            });
+            $this->postJson(self::DRAFTS.'/'.$draft['id'].'/confirm', ['confirm' => true, 'version' => $draft['version']])
+                ->assertUnprocessable()->assertJsonValidationErrors('items');
+        } finally {
+            Enrollment::setEventDispatcher($dispatcher);
+        }
+        $this->assertSame(2, $counter);
+        $this->assertDatabaseCount('enrollments',2);
+        $this->assertDatabaseHas('enrollment_batches',['id' => $draft['id'], 'status' => 'draft']);
+        $this->assertDatabaseMissing('enrollment_batch_items',['status' => 'enrolled']);
+    }
+
+    public function test_draft_requires_a_new_review_after_withdrawal_even_after_reopening(): void
+    {
+        $this->login();
+        $draft = $this->draft($this->plan());
+        $url = self::DRAFTS.'/'.$draft['id'];
+        $this->source->enrollments()->update(['status' => 'retirado']);
+        $version = $this->getJson($url)->assertOk()->json('data.version');
+        $this->postJson($url.'/confirm', ['confirm' => true, 'version' => $version])->assertStatus(409);
+        $this->assertDatabaseCount('enrollments', 1);
     }
 }

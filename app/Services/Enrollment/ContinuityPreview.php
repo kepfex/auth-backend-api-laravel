@@ -8,6 +8,7 @@ use App\Models\Enrollment;
 use App\Models\Grade;
 use App\Models\GradeSection;
 use Illuminate\Support\Collection;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 final class ContinuityPreview
@@ -15,6 +16,20 @@ final class ContinuityPreview
     public const DECISIONS = ['promote', 'repeat', 'not_continuing', 'pending', 'exclude'];
 
     public function __construct(private EnrollmentService $rules) {}
+
+    public static function rules(): array
+    {
+        return [
+            'source_grade_section_id' => 'required|integer|exists:grade_sections,id',
+            'academic_year_id' => 'required|integer|exists:academic_years,id',
+            'grade_section_id' => 'nullable|integer|min:1',
+            'items' => 'sometimes|array|list',
+            'items.*' => 'array:source_enrollment_id,decision,grade_section_id',
+            'items.*.source_enrollment_id' => 'required|integer|min:1|distinct',
+            'items.*.decision' => ['required', Rule::in(ContinuityPreview::DECISIONS)],
+            'items.*.grade_section_id' => 'nullable|integer|min:1',
+        ];
+    }
 
     public function classrooms(array $filters): Collection
     {
