@@ -5,6 +5,8 @@ namespace App\Services\Attendance\Reports;
 use App\Models\AttendanceDay;
 use App\Models\AttendanceScheduleEvent;
 use App\Models\Enrollment;
+use App\Models\GradeSection;
+use App\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -21,7 +23,7 @@ final class DailyReportRows
     }
 
     // Solo recibe jornadas que pasaron las comprobaciones de alcance del consolidado.
-    public function includeRow(Enrollment $enrollment, int $room, ?AttendanceDay $day, int|string $plan, array $classification): bool
+    public function includeRow(Enrollment $enrollment, int $room, ?AttendanceDay $day, int|string $plan, array $classification, ?string $date = null): bool
     {
         $code = $classification['code'] ?? 'REV';
         $incidents = array_column($classification['incidents'] ?? [], 'code');
@@ -39,6 +41,7 @@ final class DailyReportRows
             }
         }
         $this->rows[] = [
+            ...($date ? ['date' => $date] : []),
             'sort' => $sort, 'name' => $name, 'student_code' => $student->student_code, 'room_id' => $room,
             'code' => $code, 'review' => $classification['review'] ?? null, 'incidents' => $incidents,
             'day_id' => $day?->id, 'schedule' => $day?->attendance_schedule_id ?? (is_int($plan) ? $plan : null),
@@ -52,6 +55,50 @@ final class DailyReportRows
         ];
 
         return true;
+    }
+
+    /** Solo se consultan expedientes de jornadas que ya pasaron el alcance individual. */
+    public function history(User $user, string $scope): array
+    {
+        $ids = array_values(array_filter(array_column($this->rows, 'day_id')));
+        $rooms = GradeSection::with(['grade.educationalLevel', 'section'])->whereIn('id', array_unique(array_column($this->rows, 'room_id')))->get()->keyBy('id');
+        $events = AttendanceScheduleEvent::whereIn('attendance_schedule_id', array_unique(array_filter(array_column($this->rows, 'schedule'))))
+            ->orderBy('sequence')->get()->groupBy(fn ($e) => $e->attendance_schedule_id.'-'.$e->day_of_week->value);
+        $canJustify = $user->roles()->where('guard_name', 'api')->with('permissions')->get()->contains(function ($role) use ($scope) {
+            $required = ['reportes.ver', 'reportes.individual', 'reportes.justificaciones', $scope === 'assigned' ? 'reportes.asignados' : 'reportes.institucional'];
+            $allowed = array_intersect(ReportPermissions::forRole($role->name), $role->permissions->pluck('name')->all());
+
+            return ! array_diff($required, $allowed);
+        });
+        $canAudit = $user->can('cierres.reprocesar') && $user->can('cierres.ver_errores') && $user->can('cierres.ver') && $user->can('asistencia.ver');
+        $justifications = $canJustify ? DB::table('attendance_justifications')->whereIn('attendance_day_id', $ids)
+            ->get(['attendance_day_id', 'attendance_mark_id', 'status'])->groupBy('attendance_day_id') : collect();
+        $changes = $canAudit ? DB::table('attendance_corrections')->whereIn('attendance_day_id', $ids)
+            ->orderByDesc('id')->get(['attendance_day_id', 'event', 'previous_status', 'result_status', 'created_at', 'previous_mark', 'result_mark'])->groupBy('attendance_day_id') : collect();
+        $days = [];
+        foreach ($this->rows as $row) {
+            $id = $row['day_id'];
+            $room = $rooms[$row['room_id']];
+            $row['room'] = ['id' => $room->id, 'grade' => $room->grade->name, 'level' => $room->grade->educationalLevel->name, 'section' => $room->section->name, 'shift' => $room->shift];
+            $key = $row['schedule'].'-'.CarbonImmutable::parse($row['date'])->dayOfWeekIso;
+            $row['events'] = in_array($row['code'], ['NM', 'NL'], true) ? [] : ($events[$key] ?? collect())->map(fn ($e) => [
+                'id' => $e->id, 'type' => $e->event_type->value, 'expected' => substr($e->expected_time, 0, 5),
+            ])->values()->all();
+            $row['justifications'] = $canJustify ? ($justifications[$id] ?? collect())->map(fn ($j) => ['status' => $j->status, 'target' => $j->attendance_mark_id ? 'Marca' : 'Jornada'])->values()->all() : null;
+            $row['changes'] = $canAudit ? ($changes[$id] ?? collect())->map(function ($change) {
+                $old = json_decode($change->previous_mark ?? 'null', true);
+                $new = json_decode($change->result_mark, true);
+
+                return ['event' => $change->event, 'before' => $change->previous_status, 'after' => $change->result_status, 'at' => $change->created_at,
+                    'old_time' => isset($old['recorded_at']) ? substr($old['recorded_at'], 11, 8) : null,
+                    'new_time' => substr($new['recorded_at'], 11, 8)];
+            })->values()->all() : null;
+            $row['corrections'] = count($row['changes'] ?? []);
+            unset($row['sort'],$row['schedule'],$row['day_id'],$row['student_code'],$row['name'],$row['room_id']);
+            $days[] = $row;
+        }
+
+        return $days;
     }
 
     public function page(): array

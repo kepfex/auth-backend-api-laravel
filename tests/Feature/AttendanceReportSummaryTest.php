@@ -394,6 +394,82 @@ class AttendanceReportSummaryTest extends TestCase
         $this->room->academicYear->update(['start_date' => '2026-12-10']);
         $this->getJson($this->monthly())->assertOk()->assertJsonCount(1, 'data.matrix.columns')->assertJsonPath('data.matrix.metrics.partial', 1);
         $this->getJson($this->monthly(['date' => '2026-12-10', 'enrollment_id' => $e->id]))->assertOk()
-            ->assertJsonPath('data.corrections',1)->assertDontSee('Registro histórico reservado');
+            ->assertJsonPath('data.corrections', 1)->assertDontSee('Registro histórico reservado');
+    }
+
+    private function individual(array $params = []): string
+    {
+        return '/api/attendance-reports/individual?'.http_build_query($params + ['academic_year_id' => $this->room->academic_year_id]);
+    }
+
+    public function test_individual_search_calendar_history_and_data_minimization(): void
+    {
+        $full = $this->marked(2);
+        $e = $full->enrollment;
+        $this->service->close($this->date);
+        $full->justifications()->create(['attendance_mark_id' => $full->marks()->first()->id, 'submitted_by_user_id' => auth('api')->id(), 'reason' => 'Motivo privado', 'status' => 'approved']);
+        $this->getJson($this->individual(['q' => 'ana uno']))->assertOk()->assertJsonPath('data.matches.0.id', $e->student_id)->assertDontSee('20000001');
+        $this->getJson($this->individual(['q' => 'a2600001']))->assertOk()->assertJsonCount(1, 'data.matches');
+        $path = $this->individual(['student_id' => $e->student_id]);
+        $r = $this->getJson($path)->assertOk()->assertJsonPath('data.profile.metrics.closed', 1)->assertJsonPath('data.profile.metrics.incidents.TJ', 1)
+            ->assertJsonPath('data.profile.photo', null)->assertDontSee('Motivo privado')->assertDontSee('20000001')->assertDontSee('Conservar');
+        $last = collect($r->json('data.profile.days'))->last();
+        $this->assertSame('2026-12-10', $last['date']);
+        $this->assertSame('approved', $last['justifications'][0]['status']);
+        $this->assertSame('Código QR', $last['marks'][0]['source']);
+        $this->assertCount(2, $last['events']);
+        $this->actingAs(User::factory()->create()->assignRole('secretaria'), 'api');
+        $last = collect($this->getJson($path)->assertOk()->json('data.profile.days'))->last();
+        $this->assertNull($last['justifications']);
+        $this->assertNull($last['changes']);
+        $this->assertDatabaseCount('attendance_days', 1);
+    }
+
+    public function test_individual_filters_assistant_search_and_profile_after_transfer_and_revocation(): void
+    {
+        $p = Person::create(['document_type' => 'DNI', 'document_number' => '98765432', 'first_names' => 'Eva', 'paternal_surname' => 'Díaz', 'maternal_surname' => 'Paz']);
+        $employee = Employee::create(['person_id' => $p->id, 'employee_code' => 'E2600789', 'is_active' => true]);
+        $employee->positions()->attach(Position::where('code', 'AUXILIAR_EDUCACION')->firstOrFail()->id);
+        $assistant = User::factory()->create(['person_id' => $p->id])->assignRole('auxiliar');
+        $other = GradeSection::where('id', '!=', $this->room->id)->firstOrFail();
+        $assignment = AssistantAssignment::create(['employee_id' => $employee->id, 'grade_section_id' => $this->room->id, 'start_date' => '2026-12-10', 'end_date' => '2026-12-10', 'is_active' => true]);
+        $e = $this->enroll();
+        $outside = $this->enroll($other);
+        $this->service->close($this->date);
+        $e->update(['grade_section_id' => $other->id]);
+        $this->actingAs($assistant, 'api');
+        $path = $this->individual(['student_id' => $e->student_id]);
+        $this->getJson($this->individual(['q' => 'Ana']))->assertOk()->assertJsonCount(1, 'data.matches')->assertDontSee('A2600002');
+        $this->getJson($path)->assertOk()->assertJsonCount(1, 'data.profile.days')->assertJsonPath('data.profile.days.0.room.id', $this->room->id)->assertJsonPath('data.profile.status', null);
+        $this->getJson($this->individual(['student_id' => $outside->student_id]))->assertNotFound();
+        $assignment->update(['is_active' => false]);
+        $this->getJson($path)->assertNotFound();
+        $this->getJson($this->individual(['q' => 'Ana']))->assertOk()->assertJsonCount(0, 'data.matches');
+    }
+
+    public function test_individual_corrections_only_for_authorized_users_and_no_raw_notes(): void
+    {
+        $e = $this->enroll();
+        $this->service->close($this->date);
+        $item = AttendanceClosureItem::sole();
+        $this->postJson('/api/attendance-closures/'.$item->run_id.'/items/'.$item->id.'/corrections', [
+            'event_id' => $this->schedule->events()->first()->id, 'time' => '07:30', 'confirm' => true, 'version' => 0, 'reason' => 'Registro histórico reservado',
+        ])->assertOk();
+        $path = $this->individual(['student_id' => $e->student_id]);
+        $days = $this->getJson($path)->assertOk()->assertDontSee('reservado')->assertJsonPath('data.profile.metrics.partial', 1)->json('data.profile.days');
+        $this->assertSame('07:30:00', end($days)['changes'][0]['new_time']);
+        $this->actingAs(User::factory()->create()->assignRole('direccion'), 'api');
+        $this->getJson($path)->assertOk()->assertDontSee('new_time');
+    }
+
+    public function test_individual_rejects_invalid_filters_and_needs_its_own_permission(): void
+    {
+        $this->getJson($this->individual())->assertOk()->assertJsonMissingPath('data.profile.days');
+        foreach ([['q' => 'x'], ['student_id' => 1, 'q' => 'Ana'], ['scope' => 'institution']] as $bad) {
+            $this->getJson($this->individual($bad))->assertUnprocessable();
+        }
+        $this->getJson($this->individual(['student_id' => 99999]))->assertNotFound();
+        Role::findByName('secretaria', 'api')->revokePermissionTo('reportes.individual');
+        $this->actingAs(User::factory()->create()->assignRole('secretaria'), 'api')->getJson($this->individual())->assertForbidden();
     }
 }
