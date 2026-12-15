@@ -756,7 +756,101 @@ class AttendanceReportSummaryTest extends TestCase
         $this->service->close($this->date);
         $this->getJson($this->risk(['streak' => 1, 'page' => 2]))->assertOk()->assertJsonPath('data.result.total', 16)
             ->assertJsonCount(1, 'data.result.items')->assertJsonPath('data.result.counts.streak', 16);
-        $this->getJson($this->risk(['streak' => 1, 'q' => 'Ana 00013']))->assertOk()->assertJsonPath('data.result.total',1)
-            ->assertJsonPath('data.result.items.0.student_code','A2600013');
+        $this->getJson($this->risk(['streak' => 1, 'q' => 'Ana 00013']))->assertOk()->assertJsonPath('data.result.total', 1)
+            ->assertJsonPath('data.result.items.0.student_code', 'A2600013');
+    }
+
+    private function excel(string $url): string
+    {
+        return str_replace('?', '/excel?', $url);
+    }
+
+    private function spreadsheet(string $url, int $sheet = 2): string
+    {
+        $response = $this->getJson($this->excel($url))->assertOk()
+            ->assertHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        $this->assertStringStartsWith('PK', $response->getContent());
+        $path = sys_get_temp_dir().'/check-'.bin2hex(random_bytes(10)).'.zip';
+        file_put_contents($path, $response->getContent());
+        try {
+            $zip = new \PharData($path);
+            $this->assertTrue(isset($zip['[Content_Types].xml']));
+            $xml = $zip["xl/worksheets/sheet{$sheet}.xml"]->getContent();
+            $this->assertNotFalse(simplexml_load_string($xml));
+
+            return $xml;
+        } finally {
+            unset($zip);
+            \Phar::unlinkArchive($path);
+        }
+    }
+
+    public function test_excel_all_reports_export_every_page_and_omit_private_details(): void
+    {
+        $first = $this->marked(2);
+        $this->requestFor($first, 'pending', $first->marks()->first()->id);
+        for ($i = 0; $i < 16; $i++) {
+            $this->requestFor($this->marked(0), 'pending');
+        }
+        $this->service->close($this->date);
+        foreach ([$this->daily(), $this->monthly(), $this->incidents(), $this->justifications(), $this->risk(['streak' => 1, 'late' => 1])] as $url) {
+            $sheet = $this->spreadsheet($url);
+            $this->assertStringContainsString('A2600017', $sheet);
+            $this->assertStringNotContainsString('privado', $sheet);
+            $this->assertStringNotContainsString('Conservar', $sheet);
+            $this->assertSame(21, substr_count($sheet, '<row '));
+        }
+        $this->assertStringNotContainsString('A2600001', $this->spreadsheet($this->statistics()));
+        $student = $first->enrollment->student_id;
+        $this->assertSame(14, substr_count($this->spreadsheet($this->individual(['student_id' => $student, 'period' => '2026-12'])), '<row '));
+        $filtered = $this->spreadsheet($this->daily(['q' => 'A2600012']));
+        $this->assertStringContainsString('A2600012', $filtered);
+        $this->assertStringNotContainsString('A2600017', $filtered);
+        $this->getJson($this->daily())->assertJsonCount(10, 'data.result.items');
+    }
+
+    public function test_excel_checks_export_and_report_permissions_and_filters(): void
+    {
+        $this->getJson($this->excel($this->daily(['page' => 1])))->assertUnprocessable();
+        $this->getJson($this->excel($this->individual()))->assertUnprocessable();
+        $this->getJson($this->excel($this->daily(['_excel' => 1])))->assertUnprocessable();
+        $this->actingAs(User::factory()->create()->assignRole('secretaria'), 'api');
+        $this->getJson($this->excel($this->statistics()))->assertForbidden();
+        $this->getJson($this->excel($this->risk()))->assertForbidden();
+        Role::findByName('secretaria', 'api')->revokePermissionTo('reportes.exportar_excel');
+        $this->getJson($this->daily())->assertOk();
+        $this->getJson($this->excel($this->daily()))->assertForbidden();
+    }
+
+    public function test_excel_preserves_assigned_scope_and_does_not_combine_roles(): void
+    {
+        $p = Person::create(['document_type' => 'DNI', 'document_number' => '98765432', 'first_names' => 'Eva', 'paternal_surname' => 'Díaz', 'maternal_surname' => 'Paz']);
+        $employee = Employee::create(['person_id' => $p->id, 'employee_code' => 'E2600789', 'is_active' => true]);
+        $employee->positions()->attach(Position::where('code', 'AUXILIAR_EDUCACION')->firstOrFail()->id);
+        $assistant = User::factory()->create(['person_id' => $p->id])->assignRole('auxiliar');
+        $other = GradeSection::where('id', '!=', $this->room->id)->firstOrFail();
+        $assignment = AssistantAssignment::create(['employee_id' => $employee->id, 'grade_section_id' => $this->room->id, 'start_date' => '2026-12-10', 'end_date' => '2026-12-10', 'is_active' => true]);
+        $e = $this->enroll();
+        $this->enroll($other);
+        $this->service->close($this->date);
+        $this->actingAs($assistant, 'api');
+        $xml = $this->spreadsheet($this->daily());
+        $this->assertStringContainsString('A2600001', $xml);
+        $this->assertStringNotContainsString('A2600002', $xml);
+        $this->getJson($this->excel($this->daily(['grade_section_id' => $other->id])))->assertNotFound();
+        $assistant->assignRole('secretaria');
+        Role::findByName('secretaria', 'api')->revokePermissionTo('reportes.exportar_excel');
+        $this->getJson($this->excel($this->daily()))->assertForbidden();
+    }
+
+    public function test_excel_keeps_literal_text_and_leading_zeroes(): void
+    {
+        $e = $this->enroll();
+        $e->student->person->update(['paternal_surname' => '=1+2 & <texto>']);
+        $e->student->update(['student_code' => '00000001']);
+        $sheet = $this->spreadsheet($this->daily());
+        $this->assertStringContainsString('=1+2 &amp; &lt;texto&gt;', $sheet);
+        $this->assertStringContainsString('00000001',$sheet);
+        $this->assertStringNotContainsString('<f>',$sheet);
     }
 }

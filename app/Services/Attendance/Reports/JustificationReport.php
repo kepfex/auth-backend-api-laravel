@@ -53,6 +53,7 @@ final class JustificationReport
 
         $terms = preg_split('/\s+/', Str::lower(Str::ascii($filters['q'] ?? '')), -1, PREG_SPLIT_NO_EMPTY);
         $counts = array_fill_keys(AttendanceJustificationStatus::values(), 0);
+        $size = isset($filters['_excel']) ? PHP_INT_MAX : self::SIZE;
         $page = (int) ($filters['page'] ?? 1);
         $items = [];
         $total = 0;
@@ -72,10 +73,10 @@ final class JustificationReport
             $counts[$row->status]++;
             $total++;
             // Conserva la página pedida o la última si cambió el total.
-            if ($total > $page * self::SIZE) {
+            if ($total > $page * $size) {
                 continue;
             }
-            if (($total - 1) % self::SIZE === 0) {
+            if (($total - 1) % $size === 0) {
                 $items = [];
             }
             $items[] = ['id' => $row->id, 'name' => $name, 'student_id' => $row->student_id,
@@ -86,7 +87,7 @@ final class JustificationReport
                 'closed' => $row->closed_at !== null, 'status' => $row->status,
                 'submitted_at' => $row->created_at, 'reviewed_at' => $row->reviewed_at];
         }
-        $last = max(1, (int) ceil($total / self::SIZE));
+        $last = max(1, (int) ceil($total / $size));
 
         return ['total' => $total, 'counts' => $counts, 'page' => min($page, $last), 'last_page' => $last, 'items' => $items];
     }

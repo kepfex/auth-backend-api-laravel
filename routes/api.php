@@ -215,6 +215,10 @@ Route::middleware(['auth:api', 'account.active'])->group(function () {
     Route::post('attendance-calendar-exceptions/schedule-override', [AttendanceCalendarExceptionController::class, 'storeScheduleOverride'])
         ->can('horarios.gestionar');
 
+    Route::get('attendance-reports/{report}/excel', \App\Http\Controllers\Api\AttendanceExcelController::class)
+        ->middleware(['can:reportes.ver', 'can:reportes.exportar_excel'])
+        ->name('attendance.excel');
+
     Route::get('attendance-reports/risk', \App\Http\Controllers\Api\AttendanceRiskReportController::class)
         ->middleware(['can:reportes.ver', 'can:reportes.riesgo']);
 

@@ -40,6 +40,11 @@ final class AttendanceReportScope
         return false;
     }
 
+    public function excelScope(User $user, string $report): string
+    {
+        return $this->institutional($user, $report, 'excel') ? 'institution' : 'assigned';
+    }
+
     /** null representa alcance institucional. Una colección vacía no autoriza ninguna aula. */
     public function periods(User $user, string $report, string $from, string $to, ?string $format = null): ?Collection
     {

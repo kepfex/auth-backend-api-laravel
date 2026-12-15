@@ -65,6 +65,6 @@ final class IncidentReportRows
         }
 
         return ['total' => $list->count(), 'totals' => $totals, 'page' => $page, 'last_page' => $last,
-            'items' => $list->forPage($page, 15)->values()];
+            'items' => (isset($this->filters['_excel']) ? $list : $list->forPage($page, 15))->values()];
     }
 }

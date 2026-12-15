@@ -24,6 +24,9 @@ final class AttendanceIncidentReportController
             throw ValidationException::withMessages(['filters' => 'Hay filtros no admitidos.']);
         }
         $filters = $request->validate($rules);
+        if ($request->routeIs('attendance.excel')) {
+            $filters['_excel'] = true;
+        }
         $from = $filters['from'];
         $to = $filters['to'];
         if (CarbonImmutable::parse($from)->addDays(92)->toDateString() < $to) {

@@ -28,6 +28,9 @@ final class AttendanceDailyReportController
             throw ValidationException::withMessages(['filters' => 'Hay filtros no admitidos.']);
         }
         $filters = $request->validate($rules);
+        if ($request->routeIs('attendance.excel')) {
+            $filters['_excel'] = true;
+        }
         $user = $request->user('api');
         $access = $scope->onDate($user, 'diario', $filters['date']);
         $rooms = $access['rooms']->with(['academicYear:id,name', 'grade.educationalLevel:id,name', 'section:id,name'])

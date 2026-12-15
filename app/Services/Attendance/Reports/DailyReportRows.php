@@ -108,7 +108,7 @@ final class DailyReportRows
         $last = max(1, (int) ceil($total / $size));
         $page = min($last, (int) ($this->filters['page'] ?? 1));
         usort($this->rows, fn ($a, $b) => [$a['sort'], $a['student_code']] <=> [$b['sort'], $b['student_code']]);
-        $slice = array_slice($this->rows, ($page - 1) * $size, $size);
+        $slice = isset($this->filters['_excel']) ? $this->rows : array_slice($this->rows, ($page - 1) * $size, $size);
         $events = AttendanceScheduleEvent::whereIn('attendance_schedule_id', array_unique(array_filter(array_column($slice, 'schedule'))))
             ->where('day_of_week', CarbonImmutable::parse($this->filters['date'])->dayOfWeekIso)
             ->orderBy('sequence')->get()->groupBy('attendance_schedule_id');

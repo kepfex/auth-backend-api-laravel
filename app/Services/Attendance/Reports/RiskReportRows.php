@@ -114,6 +114,6 @@ final class RiskReportRows
         $last = max(1, (int) ceil(count($list) / 15));
         $page = min($last, (int) ($this->filters['page'] ?? 1));
 
-        return ['limits' => $l, 'evaluated' => $evaluated, 'counts' => $counts, 'total' => count($list), 'page' => $page, 'last_page' => $last, 'items' => array_slice($list, ($page - 1) * 15, 15)];
+        return ['limits' => $l, 'evaluated' => $evaluated, 'counts' => $counts, 'total' => count($list), 'page' => $page, 'last_page' => $last, 'items' => isset($this->filters['_excel']) ? $list : array_slice($list, ($page - 1) * 15, 15)];
     }
 }
