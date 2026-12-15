@@ -262,4 +262,30 @@ class AttendanceClosureApiTest extends TestCase
         $this->withToken($response->json('token'))->getJson(self::URL)->assertOk();
         $this->postJson(self::URL, self::TARGET + ['confirm' => true])->assertForbidden();
     }
+
+    public function test_summary_counts_enrollments_once_even_after_a_repeat(): void
+    {
+        $this->enroll();
+        $this->enroll()->update(['status' => 'retirado']);
+        $this->enroll()->update(['enrollment_date' => '2026-12-11']);
+        $url = self::URL.'/summary?date=2026-12-10';
+        $this->getJson($url)->assertUnauthorized();
+        $this->login('auxiliar');
+        $this->getJson($url)->assertForbidden();
+        $this->login('administrador');
+        $this->getJson(self::URL.'/summary?date=2026-12-09')->assertJsonPath('data.counts.pending', 0);
+        $this->getJson($url)->assertOk()->assertJsonPath('data.counts.pending', 1)
+            ->assertJsonPath('data.counts.absent', 0)->assertJsonPath('data.rooms.0.id', $this->room->id);
+        $this->assertDatabaseCount('attendance_days', 0);
+        for ($i = 0; $i < 2; $i++) {
+            $this->postJson(self::URL, self::TARGET + ['confirm' => true])->assertCreated();
+        }
+        $staff = $this->login('direccion');
+        $this->getJson($url)->assertOk()->assertJsonPath('data.counts.pending', 0)
+            ->assertJsonPath('data.counts.absent', 1)->assertJsonPath('data.rooms.0.counts.absent', 1);
+        $staff->roles()->first()->revokePermissionTo('aulas.ver');
+        $this->actingAs($staff->fresh(), 'api')->getJson($url)->assertOk()
+            ->assertJsonPath('data.rooms', [])->assertJsonPath('data.counts.absent', 1);
+        $this->getJson(self::URL.'/summary?date=2026-12-11')->assertUnprocessable();
+    }
 }

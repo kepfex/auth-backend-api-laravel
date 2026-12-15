@@ -218,6 +218,7 @@ Route::middleware(['auth:api', 'account.active'])->group(function () {
     Route::prefix('attendance-closures')->middleware('can:cierres.ver')
         ->controller(AttendanceClosureController::class)->group(function () {
             Route::get('/', 'index');
+            Route::get('summary', \App\Http\Controllers\Api\AttendanceClosureSummaryController::class);
             Route::get('{run}', 'show')->whereNumber('run');
             Route::get('{run}/items', 'items')->whereNumber('run')->can('cierres.ver_errores');
             Route::post('preview', 'preview')->can('cierres.simular');
