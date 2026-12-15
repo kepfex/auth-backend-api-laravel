@@ -30,21 +30,9 @@ final class AttendanceIncidentReportController
             throw ValidationException::withMessages(['to' => 'Selecciona hasta 93 días.']);
         }
         $user = $request->user('api');
-        $periods = $scope->periods($user, 'incidencias', $from, $to);
-        $rooms = $scope->roomsBetween($periods, $from, $to);
-        $year = (int) ($filters['academic_year_id'] ?? $rooms->sortByDesc('from')->first()['year_id'] ?? 0);
-        $selected = $rooms->where('year_id', $year);
-        foreach (['grade_section_id' => 'id', 'grade_id' => 'grade_id', 'educational_level_id' => 'level_id', 'shift' => 'shift'] as $filter => $key) {
-            if (isset($filters[$filter])) {
-                $selected = $selected->where($key, $filters[$filter]);
-            }
-        }
-        abort_if($selected->isEmpty() && ($year || array_intersect(['grade_section_id', 'grade_id', 'educational_level_id', 'shift'], array_keys($filters))), 404);
+        [$filters, $rooms, , $year, $periods] = $scope->range($user, 'incidencias', $filters);
         $result = null;
         if ($year) {
-            $filters['academic_year_id'] = $year;
-            $filters['from'] = $selected->first()['from'];
-            $filters['to'] = $selected->first()['to'];
             $result = $reports->incidents($user, $filters);
         }
 

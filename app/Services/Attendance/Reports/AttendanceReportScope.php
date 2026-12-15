@@ -86,4 +86,27 @@ final class AttendanceReportScope
 
         return $rooms;
     }
+
+    public function range(User $user, string $report, array $filters): array
+    {
+        $from = $filters['from'];
+        $to = $filters['to'];
+        $periods = $this->periods($user, $report, $from, $to);
+        $rooms = $this->roomsBetween($periods, $from, $to);
+        $year = (int) ($filters['academic_year_id'] ?? $rooms->sortByDesc('from')->first()['year_id'] ?? 0);
+        $selected = $rooms->where('year_id', $year);
+        foreach (['grade_section_id' => 'id', 'grade_id' => 'grade_id', 'educational_level_id' => 'level_id', 'shift' => 'shift'] as $filter => $key) {
+            if (isset($filters[$filter])) {
+                $selected = $selected->where($key, $filters[$filter]);
+            }
+        }
+        abort_if($selected->isEmpty() && ($year || array_intersect(['grade_section_id', 'grade_id', 'educational_level_id', 'shift'], array_keys($filters))), 404);
+        if ($year) {
+            $filters['academic_year_id'] = $year;
+            $filters['from'] = $selected->first()['from'];
+            $filters['to'] = $selected->first()['to'];
+        }
+
+        return [$filters, $rooms, $selected, $year, $periods];
+    }
 }

@@ -537,4 +537,82 @@ class AttendanceReportSummaryTest extends TestCase
         $this->actingAs(User::factory()->create()->assignRole('secretaria'), 'api');
         $this->getJson($this->incidents())->assertForbidden();
     }
+
+    private function justifications(array $filters = []): string
+    {
+        return '/api/attendance-reports/justifications?'.http_build_query($filters + ['from' => '2026-12-10', 'to' => '2026-12-10']);
+    }
+
+    private function requestFor(AttendanceDay $day, string $status, ?int $mark = null): void
+    {
+        $day->justifications()->create(['attendance_mark_id' => $mark, 'submitted_by_user_id' => auth('api')->id(),
+            'reason' => 'Motivo privado', 'review_comment' => 'Comentario privado', 'attachment_path' => 'privado.pdf',
+            'status' => $status, 'reviewed_at' => $status === 'pending' ? null : now()]);
+    }
+
+    public function test_justifications_report_includes_open_days_and_hides_private_content(): void
+    {
+        $a = $this->marked(2);
+        $this->requestFor($a, 'pending', $a->marks()->first()->id);
+        $this->requestFor($this->marked(0), 'rejected');
+        $this->requestFor($this->marked(0), 'approved');
+        $this->getJson($this->justifications())->assertOk()->assertJsonPath('data.result.total', 3)
+            ->assertJsonPath('data.result.counts', ['pending' => 1, 'approved' => 1, 'rejected' => 1])
+            ->assertJsonPath('data.result.items.0.status', 'pending')->assertJsonPath('data.result.items.0.incident', 'late')
+            ->assertJsonPath('data.result.items.0.closed', false)->assertJsonPath('data.result.items.0.time', '07:40')
+            ->assertDontSee('privado')->assertDontSee('attachment')->assertDontSee('submitted_by')->assertDontSee('document_number');
+        $this->service->close($this->date);
+        $this->getJson($this->justifications(['target' => 'day', 'status' => 'approved', 'q' => 'ana 00003']))->assertOk()
+            ->assertJsonPath('data.result.total', 1)->assertJsonPath('data.result.items.0.incident', 'absent')
+            ->assertJsonPath('data.result.items.0.closed', true)->assertJsonPath('data.result.items.0.student_code', 'A2600003');
+        $this->getJson($this->justifications(['target' => 'mark']))->assertOk()->assertJsonPath('data.result.total', 1);
+        $this->getJson($this->justifications(['status' => 'rejected']))->assertOk()->assertJsonPath('data.result.items.0.student_code', 'A2600002');
+    }
+
+    public function test_justifications_report_uses_attendance_date_original_room_and_assignment(): void
+    {
+        $p = Person::create(['document_type' => 'DNI', 'document_number' => '98765432', 'first_names' => 'Eva', 'paternal_surname' => 'Díaz', 'maternal_surname' => 'Paz']);
+        $employee = Employee::create(['person_id' => $p->id, 'employee_code' => 'E2600789', 'is_active' => true]);
+        $employee->positions()->attach(Position::where('code', 'AUXILIAR_EDUCACION')->firstOrFail()->id);
+        $assistant = User::factory()->create(['person_id' => $p->id])->assignRole('auxiliar');
+        $other = GradeSection::where('id', '!=', $this->room->id)->firstOrFail();
+        $assignment = AssistantAssignment::create(['employee_id' => $employee->id, 'grade_section_id' => $this->room->id, 'start_date' => '2026-12-10', 'end_date' => '2026-12-10', 'is_active' => true]);
+        $e = $this->enroll();
+        $this->service->close($this->date->subWeek());
+        $this->service->close($this->date);
+        foreach ($e->attendanceDays()->get() as $day) {
+            $this->requestFor($day, 'pending');
+        }
+        $this->getJson($this->justifications(['from' => '2026-12-03']))->assertOk()->assertJsonPath('data.result.total', 2);
+        $e->update(['grade_section_id' => $other->id]);
+        $this->actingAs($assistant, 'api');
+        $this->getJson($this->justifications(['from' => '2026-12-03']))->assertOk()
+            ->assertJsonPath('data.result.total', 1)->assertJsonPath('data.result.items.0.room_id', $this->room->id)
+            ->assertJsonPath('data.result.items.0.date', '2026-12-10');
+        $this->getJson($this->justifications(['grade_section_id' => $other->id]))->assertNotFound();
+        $assignment->update(['is_active' => false]);
+        $this->getJson($this->justifications())->assertOk()->assertJsonPath('data.result', null)->assertDontSee('A2600001');
+    }
+
+    public function test_justifications_report_paginates_without_changing_totals(): void
+    {
+        for ($i = 0; $i < 16; $i++) {
+            $this->requestFor($this->marked(0), 'pending');
+        }
+        $this->getJson($this->justifications())->assertOk()->assertJsonCount(15, 'data.result.items')->assertJsonPath('data.result.counts.pending', 16);
+        $this->getJson($this->justifications(['page' => 2]))->assertOk()->assertJsonCount(1, 'data.result.items')
+            ->assertJsonPath('data.result.items.0.student_code', 'A2600001')->assertJsonPath('data.result.total', 16);
+        $this->getJson($this->justifications(['page' => 8, 'status' => 'approved']))->assertOk()->assertJsonPath('data.result.page', 1)->assertJsonCount(0, 'data.result.items');
+    }
+
+    public function test_justifications_report_rejects_bad_filters_and_requires_permission(): void
+    {
+        foreach ([['from' => '2026-09-01'], ['to' => '2026-12-11'], ['status' => 'all'], ['target' => 'file'], ['page' => 0], ['reason' => 'x']] as $bad) {
+            $this->getJson($this->justifications($bad))->assertUnprocessable();
+        }
+        $this->actingAs(User::factory()->create()->assignRole('secretaria'), 'api');
+        $this->getJson($this->justifications())->assertForbidden();
+        $this->actingAs(User::factory()->create()->assignRole('direccion'), 'api');
+        $this->getJson($this->justifications())->assertOk();
+    }
 }
