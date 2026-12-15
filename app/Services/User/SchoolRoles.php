@@ -4,8 +4,14 @@ namespace App\Services\User;
 
 final class SchoolRoles
 {
+    public const CLOSURE_READ = ['cierres.ver', 'cierres.simular', 'cierres.ver_errores'];
+
     public static function prerequisites(string $role): array
     {
+        if ($role === 'direccion') {
+            return ['cierres.simular' => 'cierres.ver', 'cierres.ver_errores' => 'cierres.ver'];
+        }
+
         return $role === 'auxiliar' ? [
             'asistencia.asignada' => 'asignaciones.propias',
             'asistencia.registrar_manual' => 'asistencia.asignada',
@@ -26,11 +32,12 @@ final class SchoolRoles
             'apoderados.ver', 'apoderados.gestionar', 'matriculas.gestionar',
             'credenciales.ver', 'credenciales.imprimir', 'credenciales.estado',
         ];
-        $oversight = ['personal.ver', 'asignaciones.ver', 'asistencia.ver'];
+        $oversight = ['personal.ver', 'asignaciones.ver', 'asistencia.ver', ...self::CLOSURE_READ];
 
         return [
             'administrador' => [
                 ...$school, ...$office, ...$oversight,
+                'cierres.ejecutar', 'cierres.reprocesar',
                 'configuracion.gestionar', 'aulas.gestionar', 'horarios.gestionar',
                 'personal.gestionar', 'asignaciones.gestionar', 'personas.gestionar',
                 'estudiantes.eliminar', 'usuarios.crear', 'usuarios.ver',

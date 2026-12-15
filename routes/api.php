@@ -4,6 +4,7 @@ use App\Http\Controllers\Api\AcademicYearController;
 use App\Http\Controllers\Api\AssistantAssignmentController;
 use App\Http\Controllers\Api\AssistantClassroomController;
 use App\Http\Controllers\Api\AttendanceCalendarExceptionController;
+use App\Http\Controllers\Api\AttendanceClosureController;
 use App\Http\Controllers\Api\AttendanceDayController;
 use App\Http\Controllers\Api\AttendanceJustificationController;
 use App\Http\Controllers\Api\AttendanceMarkController;
@@ -213,6 +214,15 @@ Route::middleware(['auth:api', 'account.active'])->group(function () {
 
     Route::post('attendance-calendar-exceptions/schedule-override', [AttendanceCalendarExceptionController::class, 'storeScheduleOverride'])
         ->can('horarios.gestionar');
+
+    Route::prefix('attendance-closures')->middleware('can:cierres.ver')
+        ->controller(AttendanceClosureController::class)->group(function () {
+            Route::get('/', 'index');
+            Route::get('{run}', 'show')->whereNumber('run');
+            Route::get('{run}/items', 'items')->whereNumber('run')->can('cierres.ver_errores');
+            Route::post('preview', 'preview')->can('cierres.simular');
+            Route::post('/', 'store')->can('cierres.ejecutar');
+        });
 
     Route::apiResource('attendance-days', AttendanceDayController::class)
         ->only(['index', 'show'])->middleware(\Spatie\Permission\Middleware\PermissionMiddleware::class.':asistencia.ver|asistencia.asignada,api');
