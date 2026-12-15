@@ -53,7 +53,7 @@ final class JustificationReport
 
         $terms = preg_split('/\s+/', Str::lower(Str::ascii($filters['q'] ?? '')), -1, PREG_SPLIT_NO_EMPTY);
         $counts = array_fill_keys(AttendanceJustificationStatus::values(), 0);
-        $size = isset($filters['_excel']) ? PHP_INT_MAX : self::SIZE;
+        $size = isset($filters['_export']) ? PHP_INT_MAX : self::SIZE;
         $page = (int) ($filters['page'] ?? 1);
         $items = [];
         $total = 0;

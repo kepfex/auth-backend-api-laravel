@@ -24,8 +24,8 @@ final class AttendanceJustificationReportController
             throw ValidationException::withMessages(['filters' => 'Hay filtros no admitidos.']);
         }
         $filters = $request->validate($rules);
-        if ($request->routeIs('attendance.excel')) {
-            $filters['_excel'] = true;
+        if ($request->routeIs('attendance.excel', 'attendance.pdf')) {
+            $filters['_export'] = true;
         }
         $from = $filters['from'];
         $to = $filters['to'];

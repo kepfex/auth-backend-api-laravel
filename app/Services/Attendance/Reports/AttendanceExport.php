@@ -4,7 +4,7 @@ namespace App\Services\Attendance\Reports;
 
 use App\Models\InstitutionSetting;
 
-final class ExcelReport
+final class AttendanceExport
 {
     private const TITLES = ['daily' => 'Asistencia diaria', 'monthly' => 'Asistencia mensual', 'individual' => 'Historial del estudiante', 'incidents' => 'Tardanzas y faltas', 'justifications' => 'Justificaciones', 'statistics' => 'Estadísticas institucionales', 'risk' => 'Estudiantes en riesgo'];
 
@@ -64,7 +64,7 @@ final class ExcelReport
         return $rows;
     }
 
-    public function build(string $report, array $data, array $q, ?string $period): string
+    public function build(string $report, array $data, array $q, ?string $period, bool $pdf): string
     {
         $rooms = array_column($data['rooms'] ?? [], null, 'id');
         $room = fn ($id) => $this->room($rooms[$id]);
@@ -72,7 +72,8 @@ final class ExcelReport
             ($report === 'monthly' ? $rooms[$q['grade_section_id']]['year'] : collect($rooms)->firstWhere('year_id', $data['year_id'])['year']);
         $dates = $data['date'] ?? $data['month'] ?? $period ?? (isset($data['from']) ? $data['from'].' — '.$data['to'] : 'Año completo');
         $school = InstitutionSetting::find(InstitutionSetting::SINGLETON_ID);
-        $book = new ExcelBook($school?->name ?: 'Sistema de asistencia escolar', self::TITLES[$report], $year.'   |   '.$dates.'   |   '.($data['scope'] === 'assigned' ? 'Aulas asignadas' : 'Institucional'));
+        $writer = $pdf ? PdfBook::class : ExcelBook::class;
+        $book = new $writer($school?->name ?: 'Sistema de asistencia escolar', self::TITLES[$report], $year.'   |   '.$dates.'   |   '.($data['scope'] === 'assigned' ? 'Aulas asignadas' : 'Institucional'));
         $r = $data['result'] ?? $data['matrix'] ?? $data['profile'];
         $items = $r['items'] ?? [];
         $notes = [['Generado en Lima', now('America/Lima')->format('d/m/Y H:i')]];

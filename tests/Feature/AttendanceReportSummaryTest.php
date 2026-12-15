@@ -850,7 +850,113 @@ class AttendanceReportSummaryTest extends TestCase
         $e->student->update(['student_code' => '00000001']);
         $sheet = $this->spreadsheet($this->daily());
         $this->assertStringContainsString('=1+2 &amp; &lt;texto&gt;', $sheet);
-        $this->assertStringContainsString('00000001',$sheet);
-        $this->assertStringNotContainsString('<f>',$sheet);
+        $this->assertStringContainsString('00000001', $sheet);
+        $this->assertStringNotContainsString('<f>', $sheet);
+    }
+
+    private function pdfUrl(string $url): string
+    {
+        return str_replace('?', '/pdf?', $url);
+    }
+
+    private function pdfText(string $url): string
+    {
+        $bytes = $this->getJson($this->pdfUrl($url))->assertOk()
+            ->assertHeader('Content-Type', 'application/pdf')->getContent();
+        return $this->extractPdfText($bytes);
+    }
+
+    private function extractPdfText(string $bytes): string
+    {
+        $this->assertStringStartsWith('%PDF-', $bytes);
+        $this->assertStringEndsWith('%%EOF', trim($bytes));
+        preg_match_all('/stream\n(.*?)\nendstream/s', $bytes, $streams);
+        $text = [];
+        foreach ($streams[1] as $stream) {
+            $raw = str_contains($bytes, 'FlateDecode') ? gzuncompress($stream) : $stream;
+            preg_match_all('/<([0-9a-f]+)> Tj/', $raw, $matches);
+            $text[] = implode(' ', array_map('hex2bin', $matches[1]));
+        }
+        $this->assertNotEmpty($text);
+
+        return iconv('Windows-1252', 'UTF-8', implode(' ', $text));
+    }
+
+    public function test_pdf_exports_all_seven_reports_and_honors_filters(): void
+    {
+        $first = $this->marked(2);
+        $this->requestFor($first, 'pending', $first->marks()->first()->id);
+        for ($i = 0; $i < 16; $i++) {
+            $this->requestFor($this->marked(0), 'pending');
+        }
+        $this->service->close($this->date);
+        foreach ([$this->daily(), $this->monthly(), $this->incidents(), $this->justifications(), $this->risk(['streak' => 1, 'late' => 1])] as $url) {
+            $text = $this->pdfText($url);
+            $this->assertStringContainsString('Página 1 de', $text);
+            $this->assertStringContainsString('A2600017', $text, $url);
+            $this->assertStringNotContainsString('privado', $text);
+            $this->assertStringNotContainsString('Conservar', $text);
+        }
+        $this->assertStringNotContainsString('A2600001', $this->pdfText($this->statistics()));
+        $student = $first->enrollment->student_id;
+        $history = $this->pdfText($this->individual(['student_id' => $student, 'period' => '2026-12']));
+        $this->assertStringContainsString('A2600001', $history);
+        $this->assertStringNotContainsString('A2600017', $history);
+        $filtered = $this->pdfText($this->daily(['q' => 'A2600012']));
+        $this->assertStringContainsString('A2600012', $filtered);
+        $this->assertStringNotContainsString('A2600017', $filtered);
+    }
+
+    public function test_pdf_permissions_are_independent_and_invalid_filters_are_rejected(): void
+    {
+        foreach ([$this->daily(['page' => 1]), $this->individual(), $this->daily(['_export' => 1])] as $url) {
+            $this->getJson($this->pdfUrl($url))->assertUnprocessable();
+        }
+        $this->actingAs(User::factory()->create()->assignRole('secretaria'), 'api');
+        $this->getJson($this->pdfUrl($this->risk()))->assertForbidden();
+        $role = Role::findByName('secretaria', 'api');
+        $role->revokePermissionTo('reportes.exportar_excel');
+        $this->getJson($this->pdfUrl($this->daily()))->assertOk();
+        $role->givePermissionTo('reportes.exportar_excel');
+        $role->revokePermissionTo('reportes.exportar_pdf');
+        $this->getJson($this->pdfUrl($this->daily()))->assertForbidden();
+        $this->getJson($this->excel($this->daily()))->assertOk();
+    }
+
+    public function test_pdf_preserves_assigned_scope_and_does_not_combine_roles(): void
+    {
+        $p = Person::create(['document_type' => 'DNI', 'document_number' => '98765432', 'first_names' => 'Eva', 'paternal_surname' => 'Díaz', 'maternal_surname' => 'Paz']);
+        $employee = Employee::create(['person_id' => $p->id, 'employee_code' => 'E2600789', 'is_active' => true]);
+        $employee->positions()->attach(Position::where('code', 'AUXILIAR_EDUCACION')->firstOrFail()->id);
+        $assistant = User::factory()->create(['person_id' => $p->id])->assignRole('auxiliar');
+        $other = GradeSection::where('id', '!=', $this->room->id)->firstOrFail();
+        $assignment = AssistantAssignment::create(['employee_id' => $employee->id, 'grade_section_id' => $this->room->id, 'start_date' => '2026-12-10', 'end_date' => '2026-12-10', 'is_active' => true]);
+        $e = $this->enroll();
+        $this->enroll($other);
+        $this->service->close($this->date);
+        $this->actingAs($assistant, 'api');
+        $text = $this->pdfText($this->daily());
+        $this->assertStringContainsString('A2600001', $text);
+        $this->assertStringNotContainsString('A2600002', $text);
+        $this->getJson($this->pdfUrl($this->daily(['grade_section_id' => $other->id])))->assertNotFound();
+        $assistant->assignRole('secretaria');
+        Role::findByName('secretaria', 'api')->revokePermissionTo('reportes.exportar_pdf');
+        $this->getJson($this->pdfUrl($this->daily()))->assertForbidden();
+    }
+    public function test_pdf_keeps_the_last_day_and_repeats_student_identity_in_wide_matrices(): void
+    {
+        $book = new \App\Services\Attendance\Reports\PdfBook('Colegio de prueba', 'Asistencia mensual', '2026-12');
+        $dates = array_map(fn ($day) => sprintf('%02d/12', $day), range(1, 31));
+        $headers = ['Código', 'Estudiante', ...$dates, 'A', 'P', 'PJ', 'F', 'FJ', 'PE', 'T', 'TJ', 'SA', 'REV', 'Presencia %'];
+        $row = ['00000001', 'Muñoz Díaz', ...array_fill(0, 30, 'A'), 'P+T', ...array_fill(0, 10, 0), 100];
+        $book->sheet('Matriz', $headers, [$row]);
+        $text = $this->extractPdfText($book->bytes());
+        foreach ($dates as $date) {
+            $this->assertSame(1, substr_count($text, $date));
+        }
+        $this->assertSame(3, substr_count($text, '00000001 Muñoz Díaz'));
+        $this->assertStringContainsString('31/12 00000001 Muñoz Díaz', $text);
+        $this->assertStringContainsString('P+T', $text);
+        $this->assertStringContainsString('100 %', $text);
     }
 }
