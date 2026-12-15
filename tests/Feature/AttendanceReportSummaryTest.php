@@ -155,6 +155,11 @@ class AttendanceReportSummaryTest extends TestCase
         ])->assertOk();
         $other = GradeSection::where('id', '!=', $this->room->id)->firstOrFail();
         $e->update(['grade_section_id' => $other->id, 'status' => 'trasladado']);
+        $this->getJson($this->daily(['grade_section_id' => $this->room->id]))->assertOk()
+            ->assertJsonPath('data.result.items.0.corrections', 1)
+            ->assertJsonPath('data.result.items.0.code', 'P')
+            ->assertJsonPath('data.result.items.0.marks.0.source', 'Manual')
+            ->assertDontSee('Se revisó el registro de ingreso');
         $this->getJson($this->url(['grade_section_id' => $this->room->id]))->assertOk()
             ->assertJsonPath('data.metrics.partial', 1)->assertJsonPath('data.metrics.absent', 0);
         $this->getJson($this->url(['grade_section_id' => $other->id]))->assertOk()->assertJsonPath('data.metrics.closed', 0);
@@ -255,5 +260,58 @@ class AttendanceReportSummaryTest extends TestCase
         $this->getJson($this->url())->assertOk()->assertJsonCount(2, 'data.rooms')
             ->assertJsonPath('data.metrics.closed', 4)->assertJsonPath('data.metrics.percentages.complete', 25)
             ->assertJsonPath('data.metrics.percentages.absence', 75);
+    }
+
+    private function daily(array $filters = []): string
+    {
+        return '/api/attendance-reports/daily?'.http_build_query($filters + ['date' => '2026-12-10']);
+    }
+
+    public function test_daily_report_matches_summary_paginates_and_omits_private_fields(): void
+    {
+        $full = $this->marked(2);
+        $this->marked(1);
+        $this->enroll();
+        $this->service->close($this->date);
+        $this->enroll();
+        $full->justifications()->create(['attendance_mark_id' => $full->marks()->first()->id, 'submitted_by_user_id' => auth('api')->id(), 'reason' => 'Dato confidencial', 'status' => 'approved']);
+        $metrics = $this->getJson($this->url())->json('data.metrics');
+        $result = $this->getJson($this->daily(['per_page' => 2]))->assertOk()->assertJsonPath('data.result.total', 4)->assertJsonPath('data.result.last_page', 2)
+            ->assertJsonCount(2, 'data.result.items')->assertJsonCount(2, 'data.result.items.0.events')
+            ->assertJsonPath('data.result.items.0.marks.0.justified', true)->assertJsonPath('data.result.items.0.marks.0.source', 'Código QR')
+            ->assertDontSee('Dato confidencial')->assertDontSee('20000001')->assertDontSee('Conservar');
+        $this->assertSame($metrics, $result->json('data.result.metrics'));
+        $this->getJson($this->daily(['per_page' => 2, 'page' => 2]))->assertJsonPath('data.result.items.1.code', 'PE');
+        $this->getJson($this->daily(['status' => 'TJ']))->assertJsonPath('data.result.total', 1)->assertJsonPath('data.result.metrics.complete', 1);
+        $this->getJson($this->daily(['q' => 'a2600003']))->assertJsonPath('data.result.items.0.code', 'F')->assertJsonPath('data.result.metrics.absent', 1);
+        $this->getJson($this->daily(['q' => 'ANA uno', 'status' => 'P', 'shift' => $this->room->shift]))->assertJsonPath('data.result.total', 1);
+        $this->getJson($this->daily(['q' => 'Nadie']))->assertJsonPath('data.result.total', 0)->assertJsonPath('data.result.metrics.pending', 0);
+    }
+
+    public function test_daily_report_uses_only_assigned_classrooms_and_dates(): void
+    {
+        $p = Person::create(['document_type' => 'DNI', 'document_number' => '17654321', 'first_names' => 'Eva', 'paternal_surname' => 'Díaz', 'maternal_surname' => 'Paz']);
+        $employee = Employee::create(['person_id' => $p->id, 'employee_code' => 'E2600789', 'is_active' => true]);
+        $employee->positions()->attach(Position::where('code', 'AUXILIAR_EDUCACION')->firstOrFail()->id);
+        $assistant = User::factory()->create(['person_id' => $p->id])->assignRole('auxiliar');
+        $other = GradeSection::where('id', '!=', $this->room->id)->firstOrFail();
+        AssistantAssignment::create(['employee_id' => $employee->id, 'grade_section_id' => $this->room->id, 'start_date' => '2026-12-10', 'end_date' => '2026-12-10', 'is_active' => true]);
+        $this->enroll();
+        $this->enroll($other);
+        $this->actingAs($assistant, 'api');
+        $this->getJson($this->daily())->assertOk()->assertJsonCount(1, 'data.rooms')->assertJsonPath('data.result.total', 1)->assertDontSee('A2600002');
+        $this->getJson($this->daily(['grade_section_id' => $other->id]))->assertNotFound();
+        $this->getJson($this->daily(['date' => '2026-12-09']))->assertOk()->assertJsonPath('data.result', null);
+        $this->getJson($this->daily(['q' => 'A2600002']))->assertOk()->assertJsonPath('data.result.total', 0);
+    }
+
+    public function test_daily_report_rejects_invalid_filters_and_users_without_daily_access(): void
+    {
+        foreach ([['student_id' => 1], ['status' => 'other'], ['date' => '2026-12-11'], ['scope' => 'institution'], ['per_page' => 51]] as $bad) {
+            $this->getJson($this->daily($bad))->assertUnprocessable();
+        }
+        $this->actingAs(User::factory()->create()->assignRole('secretaria'), 'api');
+        Role::findByName('secretaria', 'api')->revokePermissionTo('reportes.diario');
+        $this->getJson($this->daily())->assertForbidden();
     }
 }

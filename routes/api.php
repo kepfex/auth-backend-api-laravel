@@ -215,6 +215,9 @@ Route::middleware(['auth:api', 'account.active'])->group(function () {
     Route::post('attendance-calendar-exceptions/schedule-override', [AttendanceCalendarExceptionController::class, 'storeScheduleOverride'])
         ->can('horarios.gestionar');
 
+    Route::get('attendance-reports/daily', \App\Http\Controllers\Api\AttendanceDailyReportController::class)
+        ->middleware(['can:reportes.ver', 'can:reportes.diario']);
+
     Route::get('attendance-reports/summary', \App\Http\Controllers\Api\AttendanceReportSummaryController::class)
         ->can('reportes.ver');
 

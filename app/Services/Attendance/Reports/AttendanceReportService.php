@@ -18,6 +18,21 @@ final class AttendanceReportService
     /** Los filtros llegan validados por la API. El servidor elige el permiso exigible. */
     public function summary(User $user, array $filters): array
     {
+        return $this->aggregate($user, $filters);
+    }
+
+    public function daily(User $user, array $filters): array
+    {
+        $rows = new DailyReportRows($filters);
+        $result = $this->aggregate($user, [
+            ...$filters, 'from' => $filters['date'], 'to' => $filters['date'],
+        ], $rows);
+
+        return ['metrics' => $result['metrics'], ...$rows->page()];
+    }
+
+    private function aggregate(User $user, array $filters, ?DailyReportRows $daily = null): array
+    {
         $from = $filters['from'];
         $to = $filters['to'];
         $year = (int) $filters['academic_year_id'];
@@ -26,6 +41,7 @@ final class AttendanceReportService
         $rooms = GradeSection::query()->where('academic_year_id', $year)->with('grade:id,educational_level_id')
             ->when($periods !== null, fn ($q) => $q->whereIn('id', $periods->keys()))
             ->when($filters['grade_section_id'] ?? null, fn ($q, $id) => $q->whereKey($id))
+            ->when($filters['shift'] ?? null, fn ($q, $shift) => $q->where('shift', $shift))
             ->when($filters['grade_id'] ?? null, fn ($q, $id) => $q->where('grade_id', $id))
             ->when($filters['educational_level_id'] ?? null, fn ($q, $id) => $q->whereHas('grade', fn ($grade) => $grade->where('educational_level_id', $id)))
             ->get()->keyBy('id');
@@ -52,16 +68,17 @@ final class AttendanceReportService
             ->where('academic_year_id', $year)
             ->where(fn ($q) => $q->whereIn('grade_section_id', $rooms->keys())->orWhereIn('id', $historicIds))
             ->when($filters['student_id'] ?? null, fn ($q, $id) => $q->where('student_id', $id))
-            ->with(['student:id,person_id,status', 'student.person:id,is_active',
+            ->with([$daily ? 'student:id,person_id,status,student_code' : 'student:id,person_id,status',
+                $daily ? 'student.person:id,is_active,paternal_surname,maternal_surname,first_names' : 'student.person:id,is_active',
                 'attendanceDays' => fn ($q) => $q->select('id', 'date', 'enrollment_id', 'attendance_schedule_id', 'closed_at', 'status')
                     ->whereDate('date', '>=', $from)->whereDate('date', '<=', $to)
-                    ->with(['marks:id,attendance_day_id,status', 'justifications:id,attendance_day_id,attendance_mark_id,status']),
+                    ->with([$daily ? 'marks:id,attendance_day_id,status,attendance_schedule_event_id,event_type,recorded_at,difference_minutes,source' : 'marks:id,attendance_day_id,status', 'justifications:id,attendance_day_id,attendance_mark_id,status']),
             ]);
 
         $total = new AttendanceMetrics;
         $perRoom = [];
         $visible = false;
-        $enrollments->chunkById(40, function ($batch) use ($snapshot, $plans, $rooms, $dates, $total, &$perRoom, &$visible, $periods) {
+        $enrollments->chunkById(40, function ($batch) use ($snapshot, $plans, $rooms, $dates, $total, &$perRoom, &$visible, $periods, $daily) {
             $historical = [];
             foreach ((clone $snapshot)->whereIn('i.enrollment_id', $batch->modelKeys())->orderBy('i.id')
                 ->get(['i.enrollment_id', 'r.attendance_date', 'i.grade_section_id']) as $item) {
@@ -86,6 +103,9 @@ final class AttendanceReportService
                     }
                     $visible = true;
                     $row = $this->classify($enrollment, $rooms[$roomId], $day, $plans[$roomId][$date], $date >= $start);
+                    if ($daily && ! $daily->includeRow($enrollment, $roomId, $day, $plans[$roomId][$date], $row)) {
+                        continue;
+                    }
                     $total->add($row);
                     $perRoom[$roomId] ??= new AttendanceMetrics;
                     $perRoom[$roomId]->add($row);
