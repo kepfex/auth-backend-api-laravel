@@ -34,12 +34,26 @@ final class ReportCalendar
         }
     }
 
+    private function exception(GradeSection $room, CarbonImmutable $date): ?AttendanceCalendarException
+    {
+        $level = $room->grade->educational_level_id;
+        $map = $this->exceptions[$date->toDateString()] ?? [];
+
+        return $map[$level][$room->id] ?? $map[$level][0] ?? $map[0][0] ?? null;
+    }
+
+    public function holiday(GradeSection $room, CarbonImmutable $date): ?string
+    {
+        $exception = $this->exception($room, $date);
+
+        return $exception?->type === AttendanceCalendarExceptionType::NonWorking ? $exception->name : null;
+    }
+
     /** Devuelve el horario lectivo, un motivo de revisión o NL. */
     public function resolve(GradeSection $room, CarbonImmutable $date): int|string
     {
         $level = $room->grade->educational_level_id;
-        $map = $this->exceptions[$date->toDateString()] ?? [];
-        $exception = $map[$level][$room->id] ?? $map[$level][0] ?? $map[0][0] ?? null;
+        $exception = $this->exception($room, $date);
         if ($exception?->type === AttendanceCalendarExceptionType::NonWorking) {
             return 'NL';
         }

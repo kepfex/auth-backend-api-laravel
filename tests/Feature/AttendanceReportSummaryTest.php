@@ -314,4 +314,86 @@ class AttendanceReportSummaryTest extends TestCase
         Role::findByName('secretaria', 'api')->revokePermissionTo('reportes.diario');
         $this->getJson($this->daily())->assertForbidden();
     }
+
+    private function monthly(array $extra = []): string
+    {
+        return '/api/attendance-reports/monthly?'.http_build_query($extra + ['month' => '2026-12', 'grade_section_id' => $this->room->id]);
+    }
+
+    public function test_monthly_matches_summary_and_shows_only_elapsed_days_and_holidays(): void
+    {
+        $full = $this->marked(2);
+        $this->marked(1);
+        $this->enroll();
+        $this->service->close($this->date);
+        $this->service->close($this->date);
+        $this->enroll();
+        AttendanceCalendarException::create(['academic_year_id' => $this->room->academic_year_id, 'date' => '2026-12-03', 'type' => 'non_working', 'name' => 'Feriado local', 'is_active' => true]);
+        $summary = $this->getJson($this->url(['from' => '2026-12-01', 'grade_section_id' => $this->room->id]))->json('data.metrics');
+        $result = $this->getJson($this->monthly())->assertOk()->assertJsonCount(10, 'data.matrix.columns')
+            ->assertJsonCount(4, 'data.matrix.students')->assertJsonPath('data.matrix.columns.2.holiday', 'Feriado local')
+            ->assertJsonPath('data.matrix.columns.9.metrics.closed', 3)->assertJsonPath('data.matrix.columns.9.metrics.pending', 1)
+            ->assertJsonPath('data.matrix.students.0.cells.2026-12-10.code', 'A')->assertJsonPath('data.matrix.students.0.cells.2026-12-10.incidents', ['T'])
+            ->assertJsonPath('data.matrix.students.0.metrics.percentages.presence', 100)
+            ->assertJsonPath('data.matrix.students.3.metrics.percentages.presence', null)
+            ->assertDontSee('Conservar')->assertDontSee('20000001');
+        $this->assertSame($summary, $result->json('data.matrix.metrics'));
+        $this->getJson($this->monthly(['date' => '2026-12-10', 'enrollment_id' => $full->enrollment_id]))->assertOk()
+            ->assertJsonPath('data.code', 'A')->assertJsonCount(2, 'data.marks')->assertJsonCount(2, 'data.events');
+        $this->assertDatabaseCount('attendance_days', 3);
+    }
+
+    public function test_monthly_obeys_assignment_on_each_day_and_rechecks_detail(): void
+    {
+        $p = Person::create(['document_type' => 'DNI', 'document_number' => '98765432', 'first_names' => 'Eva', 'paternal_surname' => 'Díaz', 'maternal_surname' => 'Paz']);
+        $employee = Employee::create(['person_id' => $p->id, 'employee_code' => 'E2600789', 'is_active' => true]);
+        $employee->positions()->attach(Position::where('code', 'AUXILIAR_EDUCACION')->firstOrFail()->id);
+        $assistant = User::factory()->create(['person_id' => $p->id])->assignRole('auxiliar');
+        $other = GradeSection::where('id', '!=', $this->room->id)->firstOrFail();
+        $assignment = AssistantAssignment::create(['employee_id' => $employee->id, 'grade_section_id' => $this->room->id, 'start_date' => '2026-12-03', 'end_date' => '2026-12-03', 'is_active' => true]);
+        $e = $this->enroll();
+        $outside = $this->enroll($other);
+        $this->actingAs($assistant, 'api');
+        $this->getJson($this->monthly())->assertOk()->assertJsonCount(1, 'data.rooms')->assertJsonCount(1, 'data.matrix.columns')
+            ->assertJsonCount(1, 'data.matrix.students.0.cells')->assertJsonPath('data.matrix.students.0.cells.2026-12-03.code', 'PE')->assertDontSee('A2600002');
+        $this->getJson($this->monthly(['grade_section_id' => $other->id]))->assertNotFound();
+        $this->getJson($this->monthly(['date' => '2026-12-04', 'enrollment_id' => $e->id]))->assertNotFound();
+        $this->getJson($this->monthly(['date' => '2026-12-03', 'enrollment_id' => $outside->id]))->assertNotFound();
+        $path = $this->monthly(['date' => '2026-12-03', 'enrollment_id' => $e->id]);
+        $this->getJson($path)->assertOk();
+        $assignment->update(['is_active' => false]);
+        $this->getJson($path)->assertNotFound();
+    }
+
+    public function test_monthly_permission_is_independent_of_daily_and_cannot_be_bypassed(): void
+    {
+        $e = $this->enroll();
+        $role = Role::findByName('secretaria', 'api');
+        $role->revokePermissionTo('reportes.diario');
+        $this->actingAs(User::factory()->create()->assignRole('secretaria'), 'api');
+        $this->getJson($this->daily())->assertForbidden();
+        $this->getJson($this->monthly())->assertOk();
+        $this->getJson($this->monthly(['date' => '2026-12-10', 'enrollment_id' => $e->id]))->assertOk();
+        foreach ([['date' => '2026-12-10'], ['enrollment_id' => $e->id], ['month' => '2027-01'], ['month' => '2026-13'], ['scope' => 'institution']] as $bad) {
+            $this->getJson($this->monthly($bad))->assertUnprocessable();
+        }
+        $this->getJson($this->monthly(['date' => '2026-12-11', 'enrollment_id' => $e->id]))->assertNotFound();
+        $role->revokePermissionTo('reportes.mensual');
+        $this->actingAs(auth('api')->user()->fresh(), 'api')->getJson($this->monthly())->assertForbidden();
+    }
+
+    public function test_monthly_traces_corrections_in_original_room_and_handles_partial_year(): void
+    {
+        $e = $this->enroll();
+        $this->service->close($this->date);
+        $item = AttendanceClosureItem::sole();
+        $this->postJson('/api/attendance-closures/'.$item->run_id.'/items/'.$item->id.'/corrections', [
+            'event_id' => $this->schedule->events()->first()->id, 'time' => '07:30', 'confirm' => true, 'version' => 0, 'reason' => 'Registro histórico reservado',
+        ])->assertOk();
+        $e->update(['grade_section_id' => GradeSection::where('id', '!=', $this->room->id)->firstOrFail()->id]);
+        $this->room->academicYear->update(['start_date' => '2026-12-10']);
+        $this->getJson($this->monthly())->assertOk()->assertJsonCount(1, 'data.matrix.columns')->assertJsonPath('data.matrix.metrics.partial', 1);
+        $this->getJson($this->monthly(['date' => '2026-12-10', 'enrollment_id' => $e->id]))->assertOk()
+            ->assertJsonPath('data.corrections',1)->assertDontSee('Registro histórico reservado');
+    }
 }
