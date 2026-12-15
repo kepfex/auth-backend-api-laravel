@@ -39,6 +39,17 @@ final class AttendanceReportScope
         return false;
     }
 
+    /** null representa alcance institucional. Una colección vacía no autoriza ninguna aula. */
+    public function periods(User $user, string $report, string $from, string $to, ?string $format = null): ?\Illuminate\Support\Collection
+    {
+        if ($this->institutional($user, $report, $format)) {
+            return null;
+        }
+
+        return $this->assistant->periods($user, $from, $to)
+            ->get(['grade_section_id', 'start_date', 'end_date'])->groupBy('grade_section_id');
+    }
+
     /** @return array{scope:string,rooms:Builder} */
     public function onDate(User $user, string $report, string $date, ?string $format = null): array
     {

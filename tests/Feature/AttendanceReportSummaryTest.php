@@ -1,0 +1,259 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\AssistantAssignment;
+use App\Models\AttendanceCalendarException;
+use App\Models\AttendanceClosureItem;
+use App\Models\AttendanceDay;
+use App\Models\AttendanceSchedule;
+use App\Models\Employee;
+use App\Models\Enrollment;
+use App\Models\GradeSection;
+use App\Models\Person;
+use App\Models\Position;
+use App\Models\User;
+use App\Services\Attendance\AttendanceDailyClosureService;
+use Carbon\CarbonImmutable;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
+use Spatie\Permission\Models\Role;
+use Tests\TestCase;
+
+class AttendanceReportSummaryTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private AttendanceDailyClosureService $service;
+
+    private AttendanceSchedule $schedule;
+
+    private GradeSection $room;
+
+    private CarbonImmutable $date;
+
+    private int $sequence = 0;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->date = CarbonImmutable::parse('2026-12-10', 'America/Lima');
+        $this->travelTo($this->date->setTime(18, 0));
+        config(['attendance.closure_margin_minutes' => 15]);
+        $this->seed();
+        $this->actingAs(User::factory()->create()->assignRole('administrador'), 'api');
+        Queue::fake();
+        $this->room = GradeSection::firstOrFail();
+        $this->service = app(AttendanceDailyClosureService::class);
+        $this->schedule = AttendanceSchedule::create([
+            'academic_year_id' => $this->room->academic_year_id,
+            'educational_level_id' => $this->room->grade->educational_level_id,
+            'name' => 'Regular', 'valid_from' => '2026-03-01', 'valid_until' => '2026-12-20',
+            'schedule_type' => 'regular', 'is_active' => true,
+        ]);
+        $this->events(['07:30', '13:00']);
+    }
+
+    private function events(array $times, int $offset = 0): void
+    {
+        foreach ($times as $i => $time) {
+            $this->schedule->events()->create([
+                'day_of_week' => 4, 'sequence' => $offset + $i + 1, 'event_type' => $i % 2 ? 'exit' : 'entry',
+                'expected_time' => $time.':00', 'window_after_minutes' => 30,
+            ]);
+        }
+    }
+
+    private function enroll(?GradeSection $room = null): Enrollment
+    {
+        $room ??= $this->room;
+        $n = ++$this->sequence;
+        $student = Person::create([
+            'document_type' => 'DNI', 'document_number' => (string) (20000000 + $n),
+            'first_names' => 'Ana', 'paternal_surname' => 'Uno', 'maternal_surname' => 'Dos',
+        ])->student()->create(['student_code' => sprintf('A26%05d', $n)]);
+
+        return $room->enrollments()->create([
+            'academic_year_id' => $room->academic_year_id, 'student_id' => $student->id,
+            'enrollment_date' => '2026-03-10', 'status' => 'matriculado',
+        ]);
+    }
+
+    private function marked(int $count): AttendanceDay
+    {
+        $day = $this->enroll()->attendanceDays()->create([
+            'date' => $this->date, 'attendance_schedule_id' => $this->schedule->id,
+            'status' => 'pending', 'observation' => 'Conservar',
+        ]);
+        foreach ($this->schedule->events()->get()->take($count) as $i => $event) {
+            $day->marks()->create([
+                'attendance_schedule_event_id' => $event->id, 'event_type' => $event->event_type,
+                'recorded_at' => $this->date->setTimeFromTimeString($event->expected_time)->addMinutes($i ? 0 : 10),
+                'status' => $i ? 'on_time' : 'late', 'source' => $i ? 'manual' : 'qr',
+            ]);
+        }
+
+        return $day;
+    }
+
+    private function url(array $extra = []): string
+    {
+        return '/api/attendance-reports/summary?'.http_build_query($extra + ['academic_year_id' => $this->room->academic_year_id, 'from' => '2026-12-10', 'to' => '2026-12-10']);
+    }
+
+    public function test_closed_days_are_weighted_once_with_independent_incidents(): void
+    {
+        $full = $this->marked(2);
+        $partial = $this->marked(1);
+        $absent = $this->marked(0);
+        $this->service->close($this->date);
+        $this->service->close($this->date);
+        foreach ([[$full, $full->marks()->first()->id], [$partial, null], [$absent, null]] as [$day,$id]) {
+            $day->justifications()->create(['attendance_mark_id' => $id, 'submitted_by_user_id' => auth('api')->id(), 'reason' => 'Dato privado', 'status' => 'approved']);
+        }
+        $this->enroll();
+        $this->getJson($this->url())->assertOk()->assertJsonPath('data.metrics.school_days', 4)
+            ->assertJsonPath('data.metrics.closed', 3)->assertJsonPath('data.metrics.pending', 1)
+            ->assertJsonPath('data.metrics.days.FJ', 1)->assertJsonPath('data.metrics.days.PJ', 1)
+            ->assertJsonPath('data.metrics.incidents.TJ', 1)->assertJsonPath('data.metrics.incidents.T', 1)
+            ->assertJsonPath('data.metrics.percentages.complete', 33.33)->assertJsonPath('data.metrics.percentages.presence', 66.67)
+            ->assertJsonPath('data.metrics.percentages.absence', 33.33)->assertDontSee('Dato privado');
+        $this->assertDatabaseCount('attendance_days', 3);
+        Queue::assertNothingPushed();
+    }
+
+    public function test_calendar_and_enrollment_remove_non_applicable_days(): void
+    {
+        $e = $this->enroll();
+        $e->update(['enrollment_date' => '2026-12-03']);
+        AttendanceCalendarException::create(['academic_year_id' => $this->room->academic_year_id, 'date' => '2026-12-03', 'type' => 'non_working', 'name' => 'Feriado', 'is_active' => true]);
+        $this->getJson($this->url(['from' => '2026-12-01']))->assertOk()->assertJsonPath('data.report', 'mensual')
+            ->assertJsonPath('data.metrics.days.NM', 2)->assertJsonPath('data.metrics.days.NL', 7)
+            ->assertJsonPath('data.metrics.days.PE', 1)->assertJsonPath('data.metrics.absent', 0)
+            ->assertJsonPath('data.metrics.percentages.presence', null);
+        $this->assertDatabaseCount('attendance_days', 0);
+    }
+
+    public function test_missing_schedule_and_uncertain_withdrawals_are_not_absences(): void
+    {
+        $this->enroll()->update(['status' => 'retirado']);
+        $this->enroll();
+        $this->schedule->update(['is_active' => false]);
+        $this->getJson($this->url())->assertOk()->assertJsonPath('data.metrics.review_reasons.enrollment_review', 1)
+            ->assertJsonPath('data.metrics.review_reasons.no_schedule', 1)->assertJsonPath('data.metrics.school_days', 0)
+            ->assertJsonPath('data.metrics.review_count', 2)->assertJsonPath('data.metrics.absent', 0);
+    }
+
+    public function test_daily_closure_correction_updates_summary_without_changing_original_room(): void
+    {
+        $e = $this->enroll();
+        $this->service->close($this->date);
+        $item = AttendanceClosureItem::sole();
+        $this->postJson('/api/attendance-closures/'.$item->run_id.'/items/'.$item->id.'/corrections', [
+            'event_id' => $this->schedule->events()->first()->id, 'time' => '07:30', 'confirm' => true, 'version' => 0, 'reason' => 'Se revisó el registro de ingreso',
+        ])->assertOk();
+        $other = GradeSection::where('id', '!=', $this->room->id)->firstOrFail();
+        $e->update(['grade_section_id' => $other->id, 'status' => 'trasladado']);
+        $this->getJson($this->url(['grade_section_id' => $this->room->id]))->assertOk()
+            ->assertJsonPath('data.metrics.partial', 1)->assertJsonPath('data.metrics.absent', 0);
+        $this->getJson($this->url(['grade_section_id' => $other->id]))->assertOk()->assertJsonPath('data.metrics.closed', 0);
+        $this->getJson($this->url(['student_id' => $e->student_id]))->assertOk()->assertJsonPath('data.report', 'individual')->assertJsonPath('data.metrics.closed', 1);
+    }
+
+    public function test_room_override_takes_priority_over_holiday(): void
+    {
+        $e = $this->enroll();
+        $special = $this->schedule->replicate();
+        $special->name = 'Especial';
+        $special->schedule_type = 'override';
+        $special->save();
+        $this->schedule = $special;
+        $this->events(['07:30', '11:00']);
+        $base = ['academic_year_id' => $this->room->academic_year_id, 'date' => $this->date, 'is_active' => true];
+        AttendanceCalendarException::create($base + ['type' => 'non_working', 'name' => 'Suspensión']);
+        AttendanceCalendarException::create($base + ['type' => 'schedule_override', 'name' => 'Recuperación', 'attendance_schedule_id' => $special->id,
+            'grade_section_id' => $this->room->id, 'educational_level_id' => $this->room->grade->educational_level_id]);
+        $this->getJson($this->url())->assertOk()->assertJsonPath('data.metrics.pending', 1);
+        $special->update(['is_active' => false]);
+        $this->getJson($this->url())->assertOk()->assertJsonPath('data.metrics.review_reasons.inactive_override_schedule', 1);
+    }
+
+    public function test_invalid_filters_and_missing_permissions_do_not_widen_summary(): void
+    {
+        foreach ([['from' => '2026-11-30'], ['from' => '2026-12-11'], ['to' => '2026-12-12'], ['report' => 'diario'], ['grade_id' => 0]] as $bad) {
+            $this->getJson($this->url($bad))->assertUnprocessable();
+        }
+        $this->getJson($this->url(['grade_id' => 9999]))->assertNotFound();
+        $this->actingAs(User::factory()->create(), 'api')->getJson($this->url())->assertForbidden();
+        $this->actingAs(User::factory()->create()->assignRole('secretaria'), 'api');
+        Role::findByName('secretaria', 'api')->revokePermissionTo(['reportes.mensual', 'reportes.individual']);
+        $this->getJson($this->url())->assertOk();
+        $this->getJson($this->url(['from' => '2026-12-01']))->assertForbidden();
+        $this->getJson($this->url(['student_id' => 12]))->assertForbidden();
+    }
+
+    public function test_auxiliary_sees_only_authorized_dates_and_the_room_at_closure(): void
+    {
+        $p = Person::create(['document_type' => 'DNI', 'document_number' => '98765432', 'first_names' => 'Eva', 'paternal_surname' => 'Díaz', 'maternal_surname' => 'Paz']);
+        $employee = Employee::create(['person_id' => $p->id, 'employee_code' => 'E2600789', 'is_active' => true]);
+        $employee->positions()->attach(Position::where('code', 'AUXILIAR_EDUCACION')->firstOrFail()->id);
+        $assistant = User::factory()->create(['person_id' => $p->id])->assignRole('auxiliar');
+        $other = GradeSection::where('id', '!=', $this->room->id)->firstOrFail();
+        $assignment = AssistantAssignment::create(['employee_id' => $employee->id, 'grade_section_id' => $this->room->id, 'start_date' => '2026-12-10', 'end_date' => '2026-12-10', 'is_active' => true]);
+        $e = $this->enroll();
+        $this->service->close($this->date);
+        $e->update(['grade_section_id' => $other->id]);
+        $this->actingAs($assistant, 'api');
+        $this->getJson($this->url(['from' => '2026-12-01']))->assertOk()->assertJsonPath('data.scope', 'assigned')
+            ->assertJsonPath('data.metrics.closed', 1)->assertJsonPath('data.metrics.days.NL', 0)
+            ->assertJsonPath('data.metrics.pending', 0)->assertJsonPath('data.rooms.0.grade_section_id', $this->room->id);
+        $this->getJson($this->url(['grade_section_id' => $other->id]))->assertNotFound();
+        $assignment->update(['grade_section_id' => $other->id]);
+        $this->getJson($this->url(['student_id' => $e->student_id]))->assertNotFound();
+        $this->getJson($this->url())->assertOk()->assertJsonPath('data.metrics.closed', 0);
+    }
+
+    public function test_month_with_500_enrollments_is_batched_and_read_only(): void
+    {
+        $this->travelTo($this->date->endOfMonth());
+        for ($i = 0; $i < 500; $i++) {
+            $this->enroll();
+        }
+        $queries = 0;
+        DB::listen(function ($q) use (&$queries) {
+            $queries++;
+        });
+        $this->getJson($this->url(['from' => '2026-11-01', 'to' => '2026-11-30']))->assertOk()
+            ->assertJsonPath('data.metrics.pending', 2000)->assertJsonPath('data.metrics.days.NL', 13000)
+            ->assertJsonPath('data.metrics.absent', 0);
+        $this->assertLessThan(110, $queries);
+        $this->assertDatabaseCount('attendance_days', 0);
+    }
+
+    public function test_double_shift_is_one_day_per_enrollment_with_grade_and_level_filters(): void
+    {
+        $this->events(['14:00', '17:00'], 2);
+        $this->marked(4);
+        $this->marked(2);
+        $this->enroll();
+        $this->service->close($this->date);
+        $this->getJson($this->url(['grade_id' => $this->room->grade_id, 'educational_level_id' => $this->room->grade->educational_level_id]))
+            ->assertOk()->assertJsonPath('data.metrics.closed', 3)->assertJsonPath('data.metrics.partial', 1)
+            ->assertJsonPath('data.metrics.complete', 1)->assertJsonPath('data.metrics.absent', 1)->assertJsonPath('data.metrics.percentages.presence', 66.67);
+    }
+
+    public function test_global_percentages_use_journals_instead_of_averaging_rooms(): void
+    {
+        $other = GradeSection::where('id', '!=', $this->room->id)->where('academic_year_id', $this->room->academic_year_id)
+            ->whereHas('grade', fn ($q) => $q->where('educational_level_id', $this->room->grade->educational_level_id))->firstOrFail();
+        $this->marked(2);
+        $this->enroll($other);
+        $this->enroll($other);
+        $this->enroll($other);
+        $this->service->close($this->date);
+        $this->getJson($this->url())->assertOk()->assertJsonCount(2, 'data.rooms')
+            ->assertJsonPath('data.metrics.closed', 4)->assertJsonPath('data.metrics.percentages.complete', 25)
+            ->assertJsonPath('data.metrics.percentages.absence', 75);
+    }
+}

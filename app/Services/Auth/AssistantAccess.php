@@ -23,6 +23,15 @@ class AssistantAccess
         return $employee;
     }
 
+    public function periods(User $user, string $from, string $to): Builder
+    {
+        return \App\Models\AssistantAssignment::query()
+            ->where('employee_id', $this->employee($user)->id)
+            ->where('is_active', true)
+            ->whereDate('start_date', '<=', $to)
+            ->where(fn (Builder $q) => $q->whereNull('end_date')->orWhereDate('end_date', '>=', $from));
+    }
+
     public function classrooms(User $user, string $date): Builder
     {
         $employee = $this->employee($user);
