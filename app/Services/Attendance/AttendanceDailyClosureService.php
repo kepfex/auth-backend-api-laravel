@@ -45,7 +45,7 @@ final class AttendanceDailyClosureService
         $summary = new DailyClosureSummary($day->toDateString(), $classroomId);
         foreach ($this->candidates($summary) as $candidate) {
             try {
-                $result = $this->process($candidate, $day, $cutoff, null, null);
+                $result = $this->previewCandidate($candidate, $day, $cutoff);
                 $summary->record($candidate->id, $result);
             } catch (Throwable $error) {
                 report($error);
@@ -54,6 +54,12 @@ final class AttendanceDailyClosureService
         }
 
         return $summary;
+    }
+
+    /** Consulta una matrícula sin crear una ejecución ni adquirir bloqueos de escritura. */
+    public function previewCandidate(Enrollment $candidate, CarbonImmutable $day, CarbonImmutable $cutoff): AttendanceDayStatus|string
+    {
+        return $this->process($candidate, $day, $cutoff, null, null);
     }
 
     private function candidates(DailyClosureSummary $summary): iterable

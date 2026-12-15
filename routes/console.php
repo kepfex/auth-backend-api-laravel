@@ -33,3 +33,9 @@ Artisan::command('acceso:rol {email} {rol} {--retirar}', function () {
     $this->info('Roles actualizados para '.$user->email);
     return 0;
 })->purpose('Asigna o retira un rol de la API por correo institucional');
+
+\Illuminate\Support\Facades\Schedule::command('attendance:scheduled')
+    ->everyFiveMinutes()
+    ->timezone(config('app.timezone'))
+    ->when(fn () => config('attendance.scheduler_mode') !== 'disabled')
+    ->withoutOverlapping(30);

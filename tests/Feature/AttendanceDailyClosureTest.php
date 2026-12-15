@@ -13,7 +13,9 @@ use App\Models\Person;
 use App\Models\User;
 use App\Services\Attendance\AttendanceDailyClosureService;
 use Carbon\CarbonImmutable;
+use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Tests\TestCase;
@@ -459,6 +461,148 @@ class AttendanceDailyClosureTest extends TestCase
             ->expectsOutputToContain('(no_events) · 1')->assertSuccessful();
         $this->artisan('attendance:close', ['--dry-run' => true])
             ->expectsOutputToContain('(marks_review) · 1')->assertSuccessful();
+        $this->assertDatabaseCount('attendance_closure_runs', 0);
+        $this->assertFalse($day->fresh()->isClosed());
+    }
+
+    private function scheduleMode(string $mode = 'live', string $start = '2026-12-10', int $days = 2): void
+    {
+        config(['attendance.scheduler_mode' => $mode, 'attendance.scheduler_start' => $start,
+            'attendance.catch_up_days' => $days]);
+    }
+
+    public function test_scheduler_frequency_and_disabled_mode(): void
+    {
+        $this->enroll();
+        $this->scheduleMode('disabled');
+        $event = collect(app(Schedule::class)->events())
+            ->first(fn ($event) => str_contains($event->command ?? '', 'attendance:scheduled'));
+        $this->assertNotNull($event);
+        $this->assertSame('*/5 * * * *', $event->expression);
+        $this->assertSame('America/Lima', $event->timezone);
+        $this->assertTrue($event->withoutOverlapping);
+        $this->assertFalse($event->filtersPass(app()));
+        $this->artisan('attendance:scheduled')->assertSuccessful();
+        $this->assertDatabaseCount('attendance_days', 0);
+        $this->scheduleMode('preview');
+        $this->assertTrue($event->filtersPass(app()));
+        $this->artisan('attendance:scheduled')->expectsOutputToContain('Simulación · 2026-12-10 · 1 evaluadas · 1 cierres')->assertSuccessful();
+        $this->assertDatabaseCount('attendance_closure_runs', 0);
+        $this->assertDatabaseCount('attendance_days', 0);
+    }
+
+    public function test_scheduler_invalid_configuration_and_future_start_do_not_write(): void
+    {
+        $this->enroll();
+        foreach ([['live', '', 2], ['live', '2026-02-29', 2], ['live', '2026-12-10', 8],
+            ['live', '2026-12-10', -1], ['unknown', '2026-12-10', 1]] as $values) {
+            $this->scheduleMode(...$values);
+            $this->artisan('attendance:scheduled')->assertExitCode(2);
+        }
+        $this->scheduleMode('live', '2026-12-11');
+        $this->artisan('attendance:scheduled')->assertSuccessful();
+        $this->assertDatabaseCount('attendance_closure_runs', 0);
+        $this->assertDatabaseCount('attendance_days', 0);
+    }
+
+    public function test_scheduler_waits_for_window_and_does_not_repeat_finished_runs(): void
+    {
+        $this->scheduleMode();
+        $this->enroll();
+        $this->marked(2);
+        $this->travelTo($this->date->setTime(13, 44));
+        $this->artisan('attendance:scheduled')->assertSuccessful();
+        $this->assertDatabaseCount('attendance_closure_runs', 0);
+        $this->travelTo($this->date->setTime(13, 45));
+        $this->artisan('attendance:scheduled')->assertSuccessful();
+        $this->travel(5)->minutes();
+        $this->artisan('attendance:scheduled')->assertSuccessful();
+        $this->assertDatabaseCount('attendance_closure_runs', 1);
+        $this->assertDatabaseCount('attendance_closure_items', 2);
+        $this->assertDatabaseHas('attendance_closure_runs', [
+            'source' => 'automatic', 'present_count' => 1, 'absent_count' => 1, 'status' => 'completed',
+        ]);
+        Queue::assertNothingPushed();
+    }
+
+    public function test_scheduler_limits_recovery_to_lookback_and_start_date(): void
+    {
+        $this->enroll();
+        $this->travelTo($this->date->addDays(2)->setTime(10, 0));
+        $this->scheduleMode('live', '2026-12-01', 1);
+        $this->artisan('attendance:scheduled')->assertSuccessful();
+        $this->scheduleMode('live', '2026-12-11', 7);
+        $this->artisan('attendance:scheduled')->assertSuccessful();
+        $this->assertDatabaseCount('attendance_closure_runs', 0);
+        $this->scheduleMode('live', '2026-12-10', 2);
+        $this->artisan('attendance:scheduled')->assertSuccessful();
+        $this->assertSame('2026-12-10', AttendanceDay::sole()->date->toDateString());
+        $this->assertSame('2026-12-10', AttendanceClosureRun::sole()->attendance_date->toDateString());
+    }
+
+    public function test_scheduler_avoids_overlapping_commands(): void
+    {
+        $this->enroll();
+        $this->scheduleMode();
+        $lock = Cache::lock('attendance:scheduled:lock', 1800);
+        $this->assertTrue($lock->get());
+        try {
+            $this->artisan('attendance:scheduled')->expectsOutputToContain('en curso')->assertSuccessful();
+            $this->assertDatabaseCount('attendance_closure_runs', 0);
+        } finally {
+            $lock->release();
+        }
+        $this->artisan('attendance:scheduled')->assertSuccessful();
+        $this->assertDatabaseCount('attendance_days', 1);
+    }
+
+    public function test_scheduler_only_marks_stale_automatic_runs_and_preserves_progress(): void
+    {
+        $e = $this->enroll();
+        $make = fn ($source, $minutes) => DB::table('attendance_closure_runs')->insertGetId([
+            'source' => $source, 'status' => 'running', 'attendance_date' => '2026-12-10',
+            'started_at' => now()->subMinutes($minutes),
+        ]);
+        $old = $make('automatic', 90);
+        $console = $make('console', 90);
+        $recent = $make('automatic', 10);
+        $active = $make('automatic', 120);
+        foreach ([$old => 80, $active => 3] as $id => $ago) {
+            DB::table('attendance_closure_items')->insert([
+                'run_id' => $id, 'enrollment_id' => $e->id, 'grade_section_id' => $this->room->id,
+                'outcome' => 'skipped', 'recorded_at' => now()->subMinutes($ago),
+            ]);
+            DB::table('attendance_closure_runs')->where('id', $id)->update(['total_enrollments' => 1, 'skipped_count' => 1]);
+        }
+        $this->scheduleMode('preview');
+        $this->artisan('attendance:scheduled')->assertSuccessful();
+        $this->assertSame(4, AttendanceClosureRun::where('status', 'running')->count());
+        $this->scheduleMode();
+        $this->artisan('attendance:scheduled')->assertSuccessful();
+        $this->assertDatabaseHas('attendance_closure_runs', ['id' => $old, 'status' => 'failed',
+            'total_enrollments' => 1, 'error_code' => 'automatic_timeout']);
+        foreach ([$console, $recent, $active] as $id) {
+            $this->assertDatabaseHas('attendance_closure_runs', ['id' => $id, 'status' => 'running']);
+        }
+        $this->assertDatabaseCount('attendance_days', 0);
+        $this->travel(61)->minutes();
+        $this->artisan('attendance:scheduled')->assertSuccessful();
+        $this->assertDatabaseCount('attendance_days', 1);
+        $this->assertDatabaseHas('attendance_closure_runs', ['id' => $console, 'status' => 'running']);
+    }
+
+    public function test_scheduler_does_not_generate_empty_runs_for_holiday_or_inconsistent_marks(): void
+    {
+        $this->scheduleMode();
+        $day = $this->marked(1);
+        $holiday = AttendanceCalendarException::create([
+            'academic_year_id' => $this->room->academic_year_id, 'date' => $this->date,
+            'type' => 'non_working', 'name' => 'Suspensión', 'is_active' => true,
+        ]);
+        $this->artisan('attendance:scheduled')->assertSuccessful();
+        $holiday->update(['is_active' => false]);
+        $day->marks()->update(['attendance_schedule_event_id' => null, 'status' => 'unmatched']);
+        $this->artisan('attendance:scheduled')->assertSuccessful();
         $this->assertDatabaseCount('attendance_closure_runs', 0);
         $this->assertFalse($day->fresh()->isClosed());
     }
