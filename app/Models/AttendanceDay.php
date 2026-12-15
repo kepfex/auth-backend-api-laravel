@@ -21,10 +21,21 @@ class AttendanceDay extends Model
     {
         return [
             'date' => 'date',
+            'closed_at' => 'immutable_datetime',
 
             'status' =>
             AttendanceDayStatus::class,
         ];
+    }
+
+    public function isClosed(): bool
+    {
+        return $this->closed_at !== null;
+    }
+
+    public function closedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'closed_by_user_id');
     }
 
     public function enrollment(): BelongsTo {

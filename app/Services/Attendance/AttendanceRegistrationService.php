@@ -235,12 +235,18 @@ class AttendanceRegistrationService
                 $attendanceDay = AttendanceDay::query()
                     ->where('enrollment_id', $lockedEnrollment->id)
                     ->whereDate('date', $recordedAt->toDateString())
-                    ->first() ?? AttendanceDay::create([
+                    ->lockForUpdate()->first() ?? AttendanceDay::create([
                         'enrollment_id' => $lockedEnrollment->id,
                         'date' => $recordedAt->toDateString(),
                         'attendance_schedule_id' => $schedule->id,
                         'status' => 'pending',
                     ]);
+
+                if ($attendanceDay->isClosed()) {
+                    throw ValidationException::withMessages([
+                        'recorded_at' => ['La jornada ya está cerrada. Solicita una corrección autorizada.'],
+                    ]);
+                }
 
                 if (
                     $attendanceDay

@@ -28,6 +28,10 @@ class AttendanceDayStatusService
         AttendanceDay $attendanceDay,
         bool $finalize = false
     ): AttendanceDay {
+        if ($attendanceDay->isClosed()) {
+            return $attendanceDay;
+        }
+
         $attendanceDay->loadMissing([
             'schedule.events',
         ]);
