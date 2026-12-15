@@ -9,6 +9,7 @@ use App\Models\Enrollment;
 use App\Models\GradeSection;
 use App\Models\User;
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 final class AttendanceReportService
@@ -68,7 +69,21 @@ final class AttendanceReportService
         return ['pending' => $result['metrics']['pending'], 'review' => $result['metrics']['review_count'], ...$rows->page()];
     }
 
-    private function aggregate(User $user, array $filters, ?DailyReportRows $daily = null, ?MonthlyReportRows $monthly = null, ?int $detailId = null, ?Enrollment $history = null, ?IncidentReportRows $incidents = null): array
+    public function statistics(User $user, array $filters): array
+    {
+        $series = collect();
+        $result = $this->aggregate($user, $filters, series: $series);
+
+        return [
+            'metrics' => $result['metrics'],
+            'classrooms' => $result['rooms'],
+            'timeline' => $series->map(fn (AttendanceMetrics $metrics, string $date) => [
+                'date' => $date, 'metrics' => $metrics->summary(),
+            ])->values(),
+        ];
+    }
+
+    private function aggregate(User $user, array $filters, ?DailyReportRows $daily = null, ?MonthlyReportRows $monthly = null, ?int $detailId = null, ?Enrollment $history = null, ?IncidentReportRows $incidents = null, ?Collection $series = null): array
     {
         $from = $filters['from'];
         $to = $filters['to'];
@@ -79,6 +94,9 @@ final class AttendanceReportService
         }
         if ($incidents) {
             $report = 'incidencias';
+        }
+        if ($series !== null) {
+            $report = 'estadisticas';
         }
         $periods = $this->scope->periods($user, $report, $from, $to);
         $historyRooms = $history ? DB::table('attendance_closure_items')->where('enrollment_id', $history->id)
@@ -97,6 +115,7 @@ final class AttendanceReportService
         for ($date = CarbonImmutable::parse($from); $date->toDateString() <= $to; $date = $date->addDay()) {
             $key = $date->toDateString();
             $dates[] = $key;
+            $series?->put($key, new AttendanceMetrics);
             foreach ($rooms as $room) {
                 if ($periods !== null && ! $periods[$room->id]->contains(fn ($p) => $date->gte($p->start_date) && (! $p->end_date || $date->lte($p->end_date)))) {
                     continue;
@@ -125,7 +144,7 @@ final class AttendanceReportService
         $total = new AttendanceMetrics;
         $perRoom = [];
         $visible = false;
-        $enrollments->chunkById(40, function ($batch) use ($snapshot, $plans, $rooms, $dates, $total, &$perRoom, &$visible, $periods, $daily, $monthly, $history, $incidents) {
+        $enrollments->chunkById(40, function ($batch) use ($snapshot, $plans, $rooms, $dates, $total, &$perRoom, &$visible, $periods, $daily, $monthly, $history, $incidents, $series) {
             $historical = [];
             foreach ((clone $snapshot)->whereIn('i.enrollment_id', $batch->modelKeys())->orderBy('i.id')
                 ->get(['i.enrollment_id', 'r.attendance_date', 'i.grade_section_id']) as $item) {
@@ -155,6 +174,7 @@ final class AttendanceReportService
                     }
                     $incidents?->add($enrollment, $roomId, $date, $row);
                     $monthly?->add($enrollment, $date, $row);
+                    $series?->get($date)->add($row);
                     $total->add($row);
                     $perRoom[$roomId] ??= new AttendanceMetrics;
                     $perRoom[$roomId]->add($row);

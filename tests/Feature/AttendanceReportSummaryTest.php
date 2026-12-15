@@ -615,4 +615,65 @@ class AttendanceReportSummaryTest extends TestCase
         $this->actingAs(User::factory()->create()->assignRole('direccion'), 'api');
         $this->getJson($this->justifications())->assertOk();
     }
+
+    private function statistics(array $filters = []): string
+    {
+        return '/api/attendance-reports/statistics?'.http_build_query($filters + ['from' => '2026-12-10', 'to' => '2026-12-10']);
+    }
+
+    public function test_statistics_weight_each_journal_once_and_match_summary_without_identities(): void
+    {
+        $other = GradeSection::where('id', '!=', $this->room->id)->where('academic_year_id', $this->room->academic_year_id)
+            ->whereHas('grade', fn ($q) => $q->where('educational_level_id', $this->room->grade->educational_level_id))->firstOrFail();
+        $this->marked(1);
+        for ($i = 0; $i < 3; $i++) {
+            $this->enroll($other);
+        }
+        $this->service->close($this->date);
+        $metrics = $this->getJson($this->url())->assertOk()->json('data.metrics');
+        $this->getJson($this->statistics())->assertOk()->assertJsonPath('data.result.metrics', $metrics)
+            ->assertJsonPath('data.result.metrics.percentages.presence', 25)
+            ->assertJsonPath('data.result.metrics.partial', 1)->assertJsonPath('data.result.metrics.incidents.T', 1)
+            ->assertJsonCount(2, 'data.result.classrooms')->assertJsonPath('data.result.timeline.0.metrics', $metrics)
+            ->assertDontSee('A2600001')->assertDontSee('student_id')->assertDontSee('Conservar');
+        $this->getJson($this->statistics(['grade_section_id' => $other->id]))->assertOk()
+            ->assertJsonPath('data.result.metrics.closed', 3)->assertJsonPath('data.result.metrics.percentages.presence', 0);
+    }
+
+    public function test_statistics_keep_dates_without_closure_distinct_from_zero_presence(): void
+    {
+        $this->enroll();
+        $this->service->close($this->date);
+        $this->getJson($this->statistics(['from' => '2026-12-03']))->assertOk()->assertJsonCount(8, 'data.result.timeline')
+            ->assertJsonPath('data.result.timeline.0.date', '2026-12-03')
+            ->assertJsonPath('data.result.timeline.0.metrics.percentages.presence', null)
+            ->assertJsonPath('data.result.timeline.0.metrics.pending', 1)
+            ->assertJsonPath('data.result.timeline.7.metrics.percentages.presence', 0)
+            ->assertJsonPath('data.result.metrics.closed', 1)->assertJsonPath('data.result.metrics.pending', 1);
+    }
+
+    public function test_statistics_permission_is_independent_of_daily_and_monthly(): void
+    {
+        foreach (['auxiliar', 'secretaria'] as $role) {
+            $this->actingAs(User::factory()->create()->assignRole($role), 'api');
+            $this->getJson($this->statistics())->assertForbidden();
+        }
+        $role = Role::findByName('direccion', 'api');
+        $role->revokePermissionTo('reportes.diario');
+        $role->revokePermissionTo('reportes.mensual');
+        $this->actingAs(User::factory()->create()->assignRole('direccion'), 'api');
+        $this->getJson($this->statistics())->assertOk();
+        $this->getJson($this->statistics(['from' => '2026-12-01']))->assertOk();
+        $role->revokePermissionTo('reportes.estadisticas');
+        $this->getJson($this->statistics())->assertForbidden();
+    }
+
+    public function test_statistics_reject_student_queries_and_invalid_periods(): void
+    {
+        foreach ([['student_id' => 1], ['q' => 'Ana'], ['from' => '2026-09-01'], ['to' => '2026-12-11'], ['to' => '2026-12-09']] as $bad) {
+            $this->getJson($this->statistics($bad))->assertUnprocessable();
+        }
+        $this->getJson($this->statistics(['grade_section_id' => 999999]))->assertNotFound();
+        $this->getJson($this->statistics(['from' => '2026-09-10']))->assertOk()->assertJsonCount(92,'data.result.timeline');
+    }
 }
