@@ -2,7 +2,6 @@
 
 namespace App\Http\Controllers\Api;
 
-use App\Models\GradeSection;
 use App\Services\Attendance\Reports\AttendanceReportScope;
 use App\Services\Attendance\Reports\AttendanceReportService;
 use Carbon\CarbonImmutable;
@@ -34,20 +33,7 @@ final class AttendanceMonthlyReportController
         $to = $start->endOfMonth()->min($today)->toDateString();
         $user = $request->user('api');
         $periods = $scope->periods($user, 'mensual', $from, $to);
-        $rooms = GradeSection::query()->with(['academicYear', 'grade.educationalLevel', 'section'])
-            ->when($periods !== null, fn ($q) => $q->whereIn('id', $periods->keys()))
-            ->whereHas('academicYear', fn ($q) => $q->whereDate('start_date', '<=', $to)->whereDate('end_date', '>=', $from))
-            ->orderBy('id')->get()->map(function ($r) use ($periods, $from, $to) {
-                $first = max($from, $r->academicYear->start_date->toDateString());
-                $last = min($to, $r->academicYear->end_date->toDateString());
-                if ($periods !== null && ! $periods[$r->id]->contains(fn ($p) => $p->start_date->toDateString() <= $last && (! $p->end_date || $p->end_date->toDateString() >= $first))) {
-                    return null;
-                }
-
-                return ['id' => $r->id, 'year_id' => $r->academic_year_id, 'year' => $r->academicYear->name, 'level_id' => $r->grade->educational_level_id,
-                    'level' => $r->grade->educationalLevel->name, 'grade_id' => $r->grade_id, 'grade' => $r->grade->name, 'section' => $r->section->name, 'shift' => $r->shift,
-                    'from' => $first, 'to' => $last];
-            })->filter()->values();
+        $rooms = $scope->roomsBetween($periods, $from, $to);
         $data = ['month' => $month, 'rooms' => $rooms, 'scope' => $periods === null ? 'institution' : 'assigned'];
         if (isset($input['grade_section_id'])) {
             $room = $rooms->firstWhere('id', (int) $input['grade_section_id']);
@@ -61,6 +47,6 @@ final class AttendanceMonthlyReportController
             }
         }
 
-        return response()->json(['data' => $data])->header('Cache-Control','private, no-store');
+        return response()->json(['data' => $data])->header('Cache-Control', 'private, no-store');
     }
 }

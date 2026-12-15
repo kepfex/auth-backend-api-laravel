@@ -472,4 +472,69 @@ class AttendanceReportSummaryTest extends TestCase
         Role::findByName('secretaria', 'api')->revokePermissionTo('reportes.individual');
         $this->actingAs(User::factory()->create()->assignRole('secretaria'), 'api')->getJson($this->individual())->assertForbidden();
     }
+
+    private function incidents(array $filters = []): string
+    {
+        return '/api/attendance-reports/incidents?'.http_build_query($filters + ['from' => '2026-12-10', 'to' => '2026-12-10']);
+    }
+
+    public function test_incidents_count_late_marks_and_closed_absences_independently(): void
+    {
+        $this->events(['14:00', '17:00'], 2);
+        $day = $this->marked(4);
+        $day->marks()->orderBy('id')->get()[2]->update(['status' => 'late']);
+        $absent = $this->marked(0);
+        $this->enroll();
+        $this->service->close($this->date);
+        $this->enroll();
+        foreach ([[$day, $day->marks()->first()->id], [$absent, null]] as [$d,$mark]) {
+            $d->justifications()->create(['attendance_mark_id' => $mark, 'submitted_by_user_id' => auth('api')->id(), 'reason' => 'Dato privado', 'status' => 'approved']);
+        }
+        $this->getJson($this->incidents())->assertOk()->assertJsonPath('data.result.total', 3)
+            ->assertJsonPath('data.result.pending', 1)->assertJsonPath('data.result.totals', ['T' => 1, 'TJ' => 1, 'F' => 1, 'FJ' => 1])
+            ->assertJsonPath('data.result.items.0.total', 2)->assertDontSee('Dato privado')->assertDontSee('A2600004');
+        $this->getJson($this->incidents(['minimum' => 2]))->assertOk()->assertJsonPath('data.result.total', 1)->assertJsonCount(2, 'data.result.items.0.events');
+        $this->getJson($this->incidents(['kind' => 'T', 'justified' => 0, 'minimum' => 2]))->assertOk()->assertJsonPath('data.result.total', 0);
+        $this->getJson($this->incidents(['kind' => 'F', 'justified' => 1]))->assertOk()->assertJsonPath('data.result.items.0.student_code', 'A2600002');
+    }
+
+    public function test_incidents_pagination_search_and_room_filters(): void
+    {
+        for ($i = 0; $i < 16; $i++) {
+            $this->enroll();
+        }
+        $this->service->close($this->date);
+        $this->getJson($this->incidents(['grade_section_id' => $this->room->id, 'page' => 2]))->assertOk()
+            ->assertJsonCount(1, 'data.result.items')->assertJsonPath('data.result.totals.F', 16)->assertJsonPath('data.result.items.0.student_code', 'A2600016');
+        $this->getJson($this->incidents(['q' => 'ana 00012']))->assertOk()->assertJsonPath('data.result.total', 1);
+    }
+
+    public function test_incidents_respect_historic_assignment_and_revocation(): void
+    {
+        $p = Person::create(['document_type' => 'DNI', 'document_number' => '98765432', 'first_names' => 'Eva', 'paternal_surname' => 'Díaz', 'maternal_surname' => 'Paz']);
+        $employee = Employee::create(['person_id' => $p->id, 'employee_code' => 'E2600789', 'is_active' => true]);
+        $employee->positions()->attach(Position::where('code', 'AUXILIAR_EDUCACION')->firstOrFail()->id);
+        $assistant = User::factory()->create(['person_id' => $p->id])->assignRole('auxiliar');
+        $other = GradeSection::where('id', '!=', $this->room->id)->firstOrFail();
+        $assignment = AssistantAssignment::create(['employee_id' => $employee->id, 'grade_section_id' => $this->room->id, 'start_date' => '2026-12-10', 'end_date' => '2026-12-10', 'is_active' => true]);
+        $e = $this->enroll();
+        $this->service->close($this->date->subWeek());
+        $this->service->close($this->date);
+        $e->update(['grade_section_id' => $other->id]);
+        $this->actingAs($assistant, 'api');
+        $this->getJson($this->incidents(['from' => '2026-12-03']))->assertOk()->assertJsonCount(1, 'data.rooms')
+            ->assertJsonPath('data.result.totals.F', 1)->assertJsonPath('data.result.items.0.events.0.room_id', $this->room->id);
+        $this->getJson($this->incidents(['grade_section_id' => $other->id]))->assertNotFound();
+        $assignment->update(['is_active' => false]);
+        $this->getJson($this->incidents())->assertOk()->assertJsonPath('data.result', null)->assertDontSee('A2600001');
+    }
+
+    public function test_incidents_validate_range_and_require_specific_permission(): void
+    {
+        foreach ([['to' => '2026-12-11'], ['from' => '2026-01-01'], ['kind' => 'SA'], ['minimum' => 0], ['student_id' => 1], ['justified' => 2]] as $bad) {
+            $this->getJson($this->incidents($bad))->assertUnprocessable();
+        }
+        $this->actingAs(User::factory()->create()->assignRole('secretaria'), 'api');
+        $this->getJson($this->incidents())->assertForbidden();
+    }
 }
