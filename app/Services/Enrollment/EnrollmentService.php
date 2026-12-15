@@ -34,7 +34,12 @@ final class EnrollmentService
     // Permite validar precargas por lotes sin ejecutar consultas por cada estudiante.
     public function creationErrors(?Student $student, ?GradeSection $room, int $year, bool $alreadyEnrolled): array
     {
-        $errors = $this->classroomErrors($room, $year);
+        return $this->classroomErrors($room, $year) + $this->studentErrors($student, $alreadyEnrolled);
+    }
+
+    public function studentErrors(?Student $student, bool $alreadyEnrolled): array
+    {
+        $errors = [];
         if (! $student) {
             $errors['student_id'][] = 'El estudiante seleccionado no existe.';
         } elseif ($student->status !== 'activo') {

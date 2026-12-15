@@ -16,6 +16,7 @@ use App\Http\Controllers\Api\CredentialPrintController;
 use App\Http\Controllers\Api\EducationalLevelController;
 use App\Http\Controllers\Api\EmployeeController;
 use App\Http\Controllers\Api\EmployeePositionController;
+use App\Http\Controllers\Api\EnrollmentContinuityController;
 use App\Http\Controllers\Api\EnrollmentController;
 use App\Http\Controllers\Api\GradeController;
 use App\Http\Controllers\Api\GradeSectionController;
@@ -196,6 +197,14 @@ Route::middleware(['auth:api', 'account.active'])->group(function () {
         ->can('asignaciones.propias');
     Route::get('assistant/classrooms/{classroom}/students', [AssistantClassroomController::class, 'students'])
         ->whereNumber('classroom')->can('asignaciones.propias');
+
+    Route::prefix('enrollment-continuity')
+        ->middleware(['can:matriculas.ver', 'can:matriculas.gestionar', 'can:matriculas.continuidad'])
+        ->group(function () {
+            Route::get('years', [EnrollmentContinuityController::class, 'years']);
+            Route::get('classrooms', [EnrollmentContinuityController::class, 'classrooms']);
+            Route::post('preview', [EnrollmentContinuityController::class, 'preview']);
+        });
 
     Route::apiResource('enrollments', EnrollmentController::class)
         ->only(['index', 'show'])->middleware('can:matriculas.ver');
