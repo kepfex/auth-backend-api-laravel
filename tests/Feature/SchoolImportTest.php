@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Jobs\ConfirmEnrollmentImport;
 use App\Jobs\ConfirmFamilyImport;
 use App\Jobs\ValidateSchoolImport;
 use App\Models\Person;
@@ -339,8 +340,119 @@ class SchoolImportTest extends TestCase
         for ($i = 1; $i <= 205; $i++) {
             $rows[] = ['DNI', sprintf('%08d', $i), 'Ana', 'Paz', 'Gil'];
         }
-        $this->confirm($this->upload($this->file([$rows])))->assertJsonPath('data.status','completed');
-        $this->assertDatabaseHas('students',['student_code' => $prefix.'00325']);
-        $this->assertDatabaseCount('qr_cards',205);
+        $this->confirm($this->upload($this->file([$rows])))->assertJsonPath('data.status', 'completed');
+        $this->assertDatabaseHas('students', ['student_code' => $prefix.'00325']);
+        $this->assertDatabaseCount('qr_cards', 205);
+    }
+
+    private function enroll(string $key): TestResponse
+    {
+        return $this->postJson(self::API.$key.'/confirm-enrollments', ['confirm' => true]);
+    }
+
+    private function enrollmentRow(string $doc = '00000001', string $date = '2026-03-10'): array
+    {
+        return ['DNI', $doc, '2026', 'Secundaria', 'Primero', 'B', 'mañana', $date];
+    }
+
+    private function enrollmentUpload(array $rows): string
+    {
+        return $this->upload($this->file([$rows], 'enrollments'), 'enrollments');
+    }
+
+    public function test_excel_enrollment_integral_requires_families_and_allows_over_capacity(): void
+    {
+        $this->login();
+        $key = $this->upload($this->familyFile(), 'integral');
+        $this->enroll($key)->assertStatus(409);
+        $this->confirm($key)->assertOk();
+        DB::table('grade_sections')->update(['capacity' => 1]);
+        $this->enroll($key)->assertJsonPath('data.status', 'completed');
+        $this->getJson(self::API.$key)->assertJsonPath('data.summary.enrollments.created', 2)
+            ->assertJsonPath('data.summary.pending_enrollments', 0)->assertJsonPath('data.summary.family.links_created', 2);
+        $this->enroll($key)->assertOk();
+        $this->assertDatabaseCount('enrollments', 2);
+        $this->assertSame(1, DB::table('enrollments')->distinct()->count('grade_section_id'));
+        $this->assertSame(0, DB::table('import_rows')->whereNotNull('encrypted_payload')->count());
+        $repeat = $this->enrollmentUpload([$this->enrollmentRow(), $this->enrollmentRow('00000002')]);
+        $this->enroll($repeat)->assertOk();
+        $this->getJson(self::API.$repeat)->assertJsonPath('data.summary.enrollments.created', 0)->assertJsonPath('data.summary.enrollments.reused', 2);
+        $this->assertDatabaseCount('enrollments', 2);
+    }
+
+    public function test_excel_enrollment_rechecks_room_after_family_confirmation(): void
+    {
+        $this->login();
+        $key = $this->upload($this->familyFile(), 'integral');
+        $this->confirm($key)->assertOk();
+        DB::table('grade_sections')->update(['is_active' => false]);
+        $this->enroll($key)->assertJsonPath('data.status', 'needs_review');
+        $this->getJson(self::API.$key)->assertJsonPath('data.issues.data.0.sheet', 'Matriculas')->assertJsonPath('data.summary.invalid', 2);
+        $this->assertDatabaseCount('enrollments', 0);
+        $this->assertDatabaseCount('qr_cards', 2);
+    }
+
+    public function test_excel_enrollment_rolls_back_first_block_for_unknown_student_on_row_105(): void
+    {
+        $this->login();
+        $students = $rows = [];
+        foreach (range(1, 101) as $i) {
+            $doc = sprintf('%08d', $i);
+            $rows[] = $this->enrollmentRow($doc);
+            if ($i <= 100) {
+                $students[] = ['DNI', $doc, 'Ana', 'Gil', 'Paz'];
+            }
+        }
+        $this->confirm($this->upload($this->file([$students])))->assertOk();
+        $key = $this->enrollmentUpload($rows);
+        $this->enroll($key)->assertJsonPath('data.status', 'needs_review');
+        $this->getJson(self::API.$key)->assertJsonPath('data.issues.data.0.row_number', 105);
+        $this->assertDatabaseCount('enrollments', 0);
+        $this->assertDatabaseCount('students', 100);
+    }
+
+    public function test_excel_enrollment_never_updates_date_room_or_withdrawal(): void
+    {
+        $this->login();
+        $this->confirm($this->upload($this->familyFile(), 'integral'))->assertOk();
+        $this->enroll($this->enrollmentUpload([$this->enrollmentRow()]))->assertJsonPath('data.status', 'completed');
+        $changed = $this->enrollmentRow();
+        $changed[5] = 'A';
+        foreach ([$changed, $this->enrollmentRow('00000001', '2026-03-11')] as $row) {
+            $this->enroll($this->enrollmentUpload([$row]))->assertJsonPath('data.status', 'needs_review');
+        }
+        DB::table('enrollments')->update(['status' => 'retirado']);
+        $this->enroll($this->enrollmentUpload([$this->enrollmentRow()]))->assertJsonPath('data.status', 'needs_review');
+        $this->assertDatabaseHas('enrollments', ['status' => 'retirado', 'enrollment_date' => '2026-03-10']);
+        $this->assertDatabaseCount('enrollments', 1);
+    }
+
+    public function test_excel_enrollment_requires_owner_confirmation_valid_type_and_unexpired_batch(): void
+    {
+        $owner = $this->login();
+        $key = $this->enrollmentUpload([$this->enrollmentRow()]);
+        $this->postJson(self::API.$key.'/confirm-enrollments')->assertStatus(422);
+        $this->login();
+        $this->enroll($key)->assertNotFound();
+        $this->actingAs($owner, 'api');
+        DB::table('import_batches')->update(['purge_at' => now()->subMinute()]);
+        $this->enroll($key)->assertStatus(410);
+        $this->enroll($this->upload($this->file([[['DNI', '00000001', 'Ana', 'Paz', 'Gil']]])))->assertStatus(422);
+    }
+
+    public function test_excel_enrollment_rechecks_permissions_and_queues_once(): void
+    {
+        $this->login();
+        $key = $this->upload($this->familyFile(), 'integral');
+        $this->confirm($key)->assertOk();
+        Queue::fake();
+        $this->enroll($key)->assertStatus(202);
+        $this->enroll($key)->assertStatus(202);
+        Queue::assertPushed(ConfirmEnrollmentImport::class, 1);
+        Role::findByName('secretaria', 'api')->revokePermissionTo('matriculas.importar');
+        $id = DB::table('import_batches')->value('id');
+        app()->call([new ConfirmEnrollmentImport($id), 'handle']);
+        $this->assertDatabaseHas('import_batches',['id' => $id, 'status' => 'failed']);
+        $this->assertDatabaseCount('enrollments',0);
     }
 }

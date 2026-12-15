@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Jobs\ConfirmEnrollmentImport;
 use App\Jobs\ConfirmFamilyImport;
 use App\Jobs\ValidateSchoolImport;
 use App\Services\Imports\SchoolTemplate;
@@ -99,6 +100,46 @@ final class SchoolImportController
         $status = DB::table('import_batches')->where('request_key', $key)->value('status');
 
         return response()->json(['data' => ['key' => $key, 'status' => $status]], $status === 'importing_family' ? 202 : 200);
+    }
+
+    public function confirmEnrollments(Request $request, string $key): JsonResponse
+    {
+        $request->validate(['confirm' => 'required|accepted']);
+        $pending = DB::transaction(function () use ($request, $key) {
+            $batch = DB::table('import_batches')->where('request_key', $key)
+                ->where('created_by', $request->user()->id)->lockForUpdate()->first();
+            abort_unless($batch, 404);
+            $this->authorizeType($request, $batch->type);
+            abort_unless(in_array($batch->type, ['integral', 'enrollments'], true), 422, 'Esta carga no admite matrículas.');
+            if (in_array($batch->status, ['enrolling', 'completed'], true)) {
+                abort_unless(isset(json_decode($batch->summary, true)['sheets']['Matriculas']), 422, 'No hay matrículas.');
+
+                return null;
+            }
+            abort_if($batch->purge_at && now()->gte($batch->purge_at), 410, 'Carga vencida. Sube el archivo de nuevo.');
+            abort_unless(in_array($batch->status, ['ready', 'families_imported'], true), 409, 'Primero valida el archivo sin observaciones.');
+            $rows = DB::table('import_rows')->where('import_batch_id', $batch->id);
+            abort_unless((clone $rows)->where('sheet', 'Matriculas')->exists(), 422, 'No hay matrículas.');
+            abort_if((clone $rows)->where('sheet', '!=', 'Matriculas')->where('status', '!=', 'processed')->exists(), 409, 'Primero confirma las familias.');
+            DB::table('import_batches')->where('id', $batch->id)->update([
+                'status' => 'enrolling', 'finished_at' => null, 'updated_at' => now(),
+            ]);
+
+            return $batch;
+        }, 3);
+        if ($pending !== null) {
+            $id = $pending->id;
+            try {
+                Bus::dispatch(new ConfirmEnrollmentImport($id));
+            } catch (Throwable $e) {
+                DB::table('import_batches')->where('id', $id)->where('status', 'enrolling')
+                    ->update(['status' => $pending->status, 'finished_at' => $pending->finished_at, 'updated_at' => now()]);
+                throw $e;
+            }
+        }
+        $status = DB::table('import_batches')->where('request_key', $key)->value('status');
+
+        return response()->json(['data' => ['key' => $key, 'status' => $status]], $status === 'enrolling' ? 202 : 200);
     }
 
     public function show(Request $request, string $key): JsonResponse
