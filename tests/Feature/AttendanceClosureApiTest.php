@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\AttendanceDay;
 use App\Models\AttendanceSchedule;
 use App\Models\Enrollment;
 use App\Models\GradeSection;
@@ -287,5 +288,97 @@ class AttendanceClosureApiTest extends TestCase
         $this->actingAs($staff->fresh(), 'api')->getJson($url)->assertOk()
             ->assertJsonPath('data.rooms', [])->assertJsonPath('data.counts.absent', 1);
         $this->getJson(self::URL.'/summary?date=2026-12-11')->assertUnprocessable();
+    }
+
+    private function correctionFixture(): array
+    {
+        $this->enroll();
+        $admin = $this->login('administrador');
+        $run = $this->postJson(self::URL, self::TARGET + ['confirm' => true])->assertCreated()->json('data.id');
+        $item = $this->getJson(self::URL."/$run/items")->json('data.0.id');
+        $url = self::URL."/$run/items/$item/corrections";
+        $payload = ['event_id' => $this->schedule->events()->min('id'), 'time' => '07:40', 'reason' => 'Registro verificado en portería', 'version' => 0, 'confirm' => true];
+
+        return [$url, $payload, $admin];
+    }
+
+    public function test_correction_recalculates_without_reopening_or_changing_history(): void
+    {
+        [$url,$payload,$actor] = $this->correctionFixture();
+        $closed = DB::table('attendance_days')->value('closed_at');
+        $this->getJson($url)->assertOk()->assertJsonPath('data.version', 0)->assertJsonCount(2, 'data.events');
+        $version = $this->postJson($url, $payload)->assertOk()->assertJsonPath('data.status', 'partial')->assertJsonPath('data.history.0.actor', $actor->name)->json('data.version');
+        $this->postJson($url, $payload)->assertConflict();
+        $payload['version'] = $version;
+        $this->postJson($url, $payload)->assertUnprocessable();
+        $payload['time'] = '07:35';
+        $version = $this->postJson($url, $payload)->assertOk()->assertJsonPath('data.history.0.old_time', '07:40:00')->json('data.version');
+        $payload['version'] = $version;
+        $payload['event_id'] = $this->schedule->events()->max('id');
+        $payload['time'] = '13:00';
+        $this->postJson($url, $payload)->assertOk()->assertJsonPath('data.status', 'present')->assertJsonCount(3, 'data.history');
+        $this->assertDatabaseHas('attendance_days', ['closed_at' => $closed, 'status' => 'present']);
+        $this->assertDatabaseHas('attendance_marks', ['recorded_by_user_id' => $actor->id, 'source' => 'manual', 'difference_minutes' => 5]);
+        $this->assertDatabaseCount('attendance_marks', 2);
+        $this->assertDatabaseHas('attendance_closure_items', ['outcome' => 'absent']);
+        $this->getJson(self::URL.'/summary?date=2026-12-10')->assertJsonPath('data.counts.present', 1)->assertJsonPath('data.counts.absent', 0);
+        $this->postJson(self::URL, self::TARGET + ['confirm' => true])->assertJsonPath('data.closed_count', 0);
+        Queue::assertNothingPushed();
+    }
+
+    public function test_correction_checks_payload_scope_and_permissions(): void
+    {
+        [$url,$payload] = $this->correctionFixture();
+        foreach ([['confirm' => false], ['reason' => '   '], ['event_id' => 99999], ['time' => '23:00'], ['status' => 'present'], ['actor_id' => 1]] as $bad) {
+            $this->postJson($url, $bad + $payload)->assertUnprocessable();
+        }
+        $this->postJson(self::URL, self::TARGET + ['confirm' => true])->assertCreated();
+        $this->postJson(str_replace('/1/items/', '/2/items/', $url), $payload)->assertNotFound();
+        foreach (['direccion', 'auxiliar', 'secretaria'] as $role) {
+            $this->login($role);
+            $this->getJson($url)->assertForbidden();
+            $this->postJson($url, $payload)->assertForbidden();
+        }
+        $this->assertDatabaseCount('attendance_corrections', 0);
+        $this->assertDatabaseCount('attendance_marks', 0);
+    }
+
+    public function test_correction_respects_justifications_and_closed_state(): void
+    {
+        [$url,$payload,$admin] = $this->correctionFixture();
+        $day = AttendanceDay::firstOrFail();
+        $j = $day->justifications()->create(['submitted_by_user_id' => $admin->id, 'reason' => 'Consulta pendiente', 'status' => 'pending']);
+        $this->postJson($url, $payload)->assertConflict();
+        $j->update(['status' => 'approved']);
+        $this->postJson($url, $payload)->assertConflict();
+        $day->forceFill(['closed_at' => null])->save();
+        $this->postJson($url, $payload)->assertNotFound();
+        $this->assertDatabaseCount('attendance_marks', 0);
+    }
+
+    public function test_correction_rolls_back_if_audit_fails(): void
+    {
+        [$url, $payload] = $this->correctionFixture();
+        DB::listen(function ($query) {
+            if (str_starts_with(strtolower($query->sql), 'insert') && str_contains($query->sql, 'attendance_corrections')) {
+                throw new \RuntimeException('Fallo de auditoría simulado');
+            }
+        });
+        $this->postJson($url, $payload)->assertStatus(500);
+        $this->assertDatabaseCount('attendance_corrections', 0);
+        $this->assertDatabaseCount('attendance_marks', 0);
+        $this->assertDatabaseHas('attendance_days', ['status' => 'absent']);
+    }
+
+    public function test_correction_keeps_a_snapshot_of_the_qr_mark(): void
+    {
+        [$url,$payload] = $this->correctionFixture();
+        $version = $this->postJson($url, $payload)->assertOk()->json('data.version');
+        DB::table('attendance_marks')->update(['source' => 'qr', 'recorded_by_user_id' => null]);
+        $this->postJson($url, ['version' => $version, 'time' => '07:32'] + $payload)->assertOk();
+        $old = DB::table('attendance_corrections')->latest('id')->value('previous_mark');
+        $this->assertSame('qr', json_decode($old, true)['source']);
+        $this->assertDatabaseHas('attendance_marks', ['source' => 'manual']);
+        Queue::assertNothingPushed();
     }
 }

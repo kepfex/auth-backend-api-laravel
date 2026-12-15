@@ -221,6 +221,8 @@ Route::middleware(['auth:api', 'account.active'])->group(function () {
             Route::get('summary', \App\Http\Controllers\Api\AttendanceClosureSummaryController::class);
             Route::get('{run}', 'show')->whereNumber('run');
             Route::get('{run}/items', 'items')->whereNumber('run')->can('cierres.ver_errores');
+            Route::match(['get', 'post'], '{run}/items/{item}/corrections', \App\Http\Controllers\Api\AttendanceCorrectionController::class)
+                ->whereNumber(['run', 'item'])->middleware(['can:cierres.ver_errores', 'can:cierres.reprocesar', 'can:asistencia.ver']);
             Route::post('preview', 'preview')->can('cierres.simular');
             Route::post('/', 'store')->can('cierres.ejecutar');
         });

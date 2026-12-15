@@ -25,6 +25,11 @@ class AttendanceDayStatusService
             return $attendanceDay->status;
         }
 
+        return $this->fromMarks($attendanceDay, $finalize);
+    }
+
+    public function fromMarks(AttendanceDay $attendanceDay, bool $finalize): AttendanceDayStatus
+    {
         $attendanceDay->loadMissing('schedule.events');
         $weekday = $attendanceDay->date->dayOfWeekIso;
         $expected = $attendanceDay->schedule->events
