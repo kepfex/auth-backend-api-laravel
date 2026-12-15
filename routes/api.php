@@ -11,6 +11,7 @@ use App\Http\Controllers\Api\AttendanceMarkController;
 use App\Http\Controllers\Api\AttendanceScanController;
 use App\Http\Controllers\Api\AttendanceScheduleController;
 use App\Http\Controllers\Api\AuthController;
+use App\Http\Controllers\Api\BulkEnrollmentController;
 use App\Http\Controllers\Api\CatalogController;
 use App\Http\Controllers\Api\CredentialPrintController;
 use App\Http\Controllers\Api\EducationalLevelController;
@@ -198,6 +199,14 @@ Route::middleware(['auth:api', 'account.active'])->group(function () {
         ->can('asignaciones.propias');
     Route::get('assistant/classrooms/{classroom}/students', [AssistantClassroomController::class, 'students'])
         ->whereNumber('classroom')->can('asignaciones.propias');
+
+    Route::prefix('bulk-enrollments')
+        ->middleware(['can:matriculas.ver', 'can:matriculas.gestionar', 'can:matriculas.masiva'])
+        ->group(function () {
+            Route::get('options', [BulkEnrollmentController::class, 'options']);
+            Route::get('students', [BulkEnrollmentController::class, 'students']);
+            Route::post('/', [BulkEnrollmentController::class, 'store']);
+        });
 
     Route::prefix('enrollment-continuity')
         ->middleware(['can:matriculas.ver', 'can:matriculas.gestionar', 'can:matriculas.continuidad'])
