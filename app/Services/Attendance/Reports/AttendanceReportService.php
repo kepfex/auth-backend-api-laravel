@@ -83,7 +83,15 @@ final class AttendanceReportService
         ];
     }
 
-    private function aggregate(User $user, array $filters, ?DailyReportRows $daily = null, ?MonthlyReportRows $monthly = null, ?int $detailId = null, ?Enrollment $history = null, ?IncidentReportRows $incidents = null, ?Collection $series = null): array
+    public function risk(User $user, array $filters): array
+    {
+        $risk = new RiskReportRows($filters);
+        $this->aggregate($user, $filters, risk: $risk);
+
+        return $risk->page();
+    }
+
+    private function aggregate(User $user, array $filters, ?DailyReportRows $daily = null, ?MonthlyReportRows $monthly = null, ?int $detailId = null, ?Enrollment $history = null, ?IncidentReportRows $incidents = null, ?Collection $series = null, ?RiskReportRows $risk = null): array
     {
         $from = $filters['from'];
         $to = $filters['to'];
@@ -97,6 +105,9 @@ final class AttendanceReportService
         }
         if ($series !== null) {
             $report = 'estadisticas';
+        }
+        if ($risk !== null) {
+            $report = 'riesgo';
         }
         $periods = $this->scope->periods($user, $report, $from, $to);
         $historyRooms = $history ? DB::table('attendance_closure_items')->where('enrollment_id', $history->id)
@@ -134,8 +145,8 @@ final class AttendanceReportService
             ->where(fn ($q) => $q->whereIn('grade_section_id', $rooms->keys())->orWhereIn('id', $historicIds))
             ->when($filters['student_id'] ?? null, fn ($q, $id) => $q->where('student_id', $id))
             ->when($detailId, fn ($q, $id) => $q->whereKey($id))
-            ->with([($daily || $monthly || $incidents) ? 'student:id,person_id,status,student_code' : 'student:id,person_id,status',
-                ($daily || $monthly || $incidents) ? 'student.person:id,is_active,paternal_surname,maternal_surname,first_names' : 'student.person:id,is_active',
+            ->with([($daily || $monthly || $incidents || $risk) ? 'student:id,person_id,status,student_code' : 'student:id,person_id,status',
+                ($daily || $monthly || $incidents || $risk) ? 'student.person:id,is_active,paternal_surname,maternal_surname,first_names' : 'student.person:id,is_active',
                 'attendanceDays' => fn ($q) => $q->select('id', 'date', 'enrollment_id', 'attendance_schedule_id', 'closed_at', 'status')
                     ->whereDate('date', '>=', $from)->whereDate('date', '<=', $to)
                     ->with([$daily ? 'marks:id,attendance_day_id,status,attendance_schedule_event_id,event_type,recorded_at,difference_minutes,source' : 'marks:id,attendance_day_id,status', 'justifications:id,attendance_day_id,attendance_mark_id,status']),
@@ -144,7 +155,7 @@ final class AttendanceReportService
         $total = new AttendanceMetrics;
         $perRoom = [];
         $visible = false;
-        $enrollments->chunkById(40, function ($batch) use ($snapshot, $plans, $rooms, $dates, $total, &$perRoom, &$visible, $periods, $daily, $monthly, $history, $incidents, $series) {
+        $enrollments->chunkById(40, function ($batch) use ($snapshot, $plans, $rooms, $dates, $total, &$perRoom, &$visible, $periods, $daily, $monthly, $history, $incidents, $series, $risk) {
             $historical = [];
             foreach ((clone $snapshot)->whereIn('i.enrollment_id', $batch->modelKeys())->orderBy('i.id')
                 ->get(['i.enrollment_id', 'r.attendance_date', 'i.grade_section_id']) as $item) {
@@ -153,7 +164,7 @@ final class AttendanceReportService
             foreach ($batch as $enrollment) {
                 $days = $enrollment->attendanceDays->keyBy(fn ($day) => $day->date->toDateString());
                 $start = $enrollment->enrollment_date->toDateString();
-                foreach ($dates as $date) {
+                foreach ($dates as $offset => $date) {
                     $day = $days->get($date);
                     $saved = $historical[$enrollment->id][$date] ?? null;
                     $roomId = $saved ?? $enrollment->grade_section_id;
@@ -172,6 +183,7 @@ final class AttendanceReportService
                     if ($daily && ! $daily->includeRow($enrollment, $roomId, $day, $plans[$roomId][$date], $row, $history ? $date : null)) {
                         continue;
                     }
+                    $risk?->add($enrollment, $roomId, $date, $offset, $row);
                     $incidents?->add($enrollment, $roomId, $date, $row);
                     $monthly?->add($enrollment, $date, $row);
                     $series?->get($date)->add($row);

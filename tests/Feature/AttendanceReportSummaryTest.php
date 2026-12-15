@@ -674,6 +674,89 @@ class AttendanceReportSummaryTest extends TestCase
             $this->getJson($this->statistics($bad))->assertUnprocessable();
         }
         $this->getJson($this->statistics(['grade_section_id' => 999999]))->assertNotFound();
-        $this->getJson($this->statistics(['from' => '2026-09-10']))->assertOk()->assertJsonCount(92,'data.result.timeline');
+        $this->getJson($this->statistics(['from' => '2026-09-10']))->assertOk()->assertJsonCount(92, 'data.result.timeline');
+    }
+
+    private function risk(array $filters = []): string
+    {
+        return '/api/attendance-reports/risk?'.http_build_query($filters + ['from' => '2026-11-26', 'to' => '2026-12-10']);
+    }
+
+    public function test_risk_streak_skips_non_school_days_but_not_pending_or_justified_days(): void
+    {
+        $e = $this->enroll();
+        $this->service->close($this->date->subWeeks(2));
+        $this->service->close($this->date);
+        $this->getJson($this->risk(['streak' => 2]))->assertOk()->assertJsonPath('data.result.total', 0);
+        $this->service->close($this->date->subWeek());
+        $this->getJson($this->risk())->assertOk()->assertJsonPath('data.result.items.0.flags', ['streak'])
+            ->assertJsonPath('data.result.items.0.streak', 3)->assertJsonPath('data.result.items.0.start', '2026-11-26')
+            ->assertJsonPath('data.result.items.0.end', '2026-12-10')->assertJsonCount(3, 'data.result.items.0.events');
+        $this->requestFor($e->attendanceDays()->whereDate('date', '2026-12-03')->firstOrFail(), 'approved');
+        $this->getJson($this->risk(['streak' => 2]))->assertOk()->assertJsonPath('data.result.total', 0);
+        $this->getJson($this->risk(['min_days' => 3]))->assertOk()->assertJsonPath('data.result.items.0.flags', ['presence'])
+            ->assertJsonPath('data.result.items.0.justified', 1)->assertJsonPath('data.result.items.0.streak', 1)
+            ->assertDontSee('privado')->assertDontSee('document_number');
+    }
+
+    public function test_risk_thresholds_use_partial_presence_and_unjustified_late_marks(): void
+    {
+        $day = $this->marked(1);
+        $this->service->close($this->date->subWeek());
+        $this->service->close($this->date);
+        $this->getJson($this->risk(['late' => 1, 'presence' => 50, 'min_days' => 2]))->assertOk()
+            ->assertJsonPath('data.result.items.0.presence', 50)->assertJsonPath('data.result.items.0.flags', ['late']);
+        $this->getJson($this->risk(['late' => 1, 'presence' => 51, 'min_days' => 2, 'streak' => 1]))->assertOk()
+            ->assertJsonPath('data.result.total', 1)->assertJsonPath('data.result.counts', ['streak' => 1, 'late' => 1, 'presence' => 1])
+            ->assertJsonPath('data.result.items.0.pending', 1);
+        $this->requestFor($day, 'approved', $day->marks()->first()->id);
+        $this->getJson($this->risk(['late' => 1, 'criterion' => 'late']))->assertOk()->assertJsonPath('data.result.total', 0);
+    }
+
+    public function test_risk_rechecks_assignments_and_never_bridges_hidden_dates(): void
+    {
+        $p = Person::create(['document_type' => 'DNI', 'document_number' => '98765432', 'first_names' => 'Eva', 'paternal_surname' => 'Díaz', 'maternal_surname' => 'Paz']);
+        $employee = Employee::create(['person_id' => $p->id, 'employee_code' => 'E2600789', 'is_active' => true]);
+        $employee->positions()->attach(Position::where('code', 'AUXILIAR_EDUCACION')->firstOrFail()->id);
+        $assistant = User::factory()->create(['person_id' => $p->id])->assignRole('auxiliar');
+        $other = GradeSection::where('id', '!=', $this->room->id)->firstOrFail();
+        $assignment = AssistantAssignment::create(['employee_id' => $employee->id, 'grade_section_id' => $this->room->id, 'start_date' => '2026-12-10', 'end_date' => '2026-12-10', 'is_active' => true]);
+        $e = $this->enroll();
+        $assignment->update(['start_date' => '2026-12-04']);
+        AssistantAssignment::create(['employee_id' => $employee->id, 'grade_section_id' => $this->room->id, 'start_date' => '2026-11-26', 'end_date' => '2026-12-02', 'is_active' => true]);
+        foreach ([2, 1, 0] as $week) {
+            $this->service->close($this->date->subWeeks($week));
+        }
+        $e->update(['grade_section_id' => $other->id]);
+        $this->actingAs($assistant, 'api');
+        $this->getJson($this->risk(['streak' => 2]))->assertOk()->assertJsonPath('data.scope', 'assigned')->assertJsonPath('data.result.total', 0);
+        $this->getJson($this->risk(['streak' => 1]))->assertOk()->assertJsonPath('data.result.items.0.room_id', $this->room->id)
+            ->assertJsonPath('data.result.items.0.closed', 2)->assertJsonCount(2, 'data.result.items.0.events');
+        $this->getJson($this->risk(['grade_section_id' => $other->id]))->assertNotFound();
+        $assignment->update(['is_active' => false]);
+        $this->getJson($this->risk(['streak' => 1]))->assertOk()->assertJsonPath('data.result.items.0.closed', 1);
+    }
+
+    public function test_risk_requires_permission_and_valid_limits(): void
+    {
+        foreach ([['streak' => 0], ['presence' => 101], ['late' => -1], ['min_days' => 94], ['criterion' => 'unknown'], ['student_id' => 1], ['from' => '2026-05-01'], ['to' => '2026-12-11']] as $bad) {
+            $this->getJson($this->risk($bad))->assertUnprocessable();
+        }
+        $this->actingAs(User::factory()->create()->assignRole('secretaria'), 'api');
+        $this->getJson($this->risk())->assertForbidden();
+        $this->actingAs(User::factory()->create()->assignRole('direccion'), 'api');
+        $this->getJson($this->risk())->assertOk();
+    }
+
+    public function test_risk_search_and_pagination_keep_distinct_counts(): void
+    {
+        for ($i = 0; $i < 16; $i++) {
+            $this->enroll();
+        }
+        $this->service->close($this->date);
+        $this->getJson($this->risk(['streak' => 1, 'page' => 2]))->assertOk()->assertJsonPath('data.result.total', 16)
+            ->assertJsonCount(1, 'data.result.items')->assertJsonPath('data.result.counts.streak', 16);
+        $this->getJson($this->risk(['streak' => 1, 'q' => 'Ana 00013']))->assertOk()->assertJsonPath('data.result.total',1)
+            ->assertJsonPath('data.result.items.0.student_code','A2600013');
     }
 }
