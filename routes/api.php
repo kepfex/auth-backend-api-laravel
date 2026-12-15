@@ -32,6 +32,7 @@ use App\Http\Controllers\Api\PositionController;
 use App\Http\Controllers\Api\SectionController;
 use App\Http\Controllers\Api\PersonController;
 use App\Http\Controllers\Api\QrCardController;
+use App\Http\Controllers\Api\SchoolImportController;
 use App\Http\Controllers\Api\StudentController;
 use App\Http\Controllers\Api\StudentGuardianController;
 use App\Http\Controllers\Api\RoleMatrixController;
@@ -199,6 +200,12 @@ Route::middleware(['auth:api', 'account.active'])->group(function () {
         ->can('asignaciones.propias');
     Route::get('assistant/classrooms/{classroom}/students', [AssistantClassroomController::class, 'students'])
         ->whereNumber('classroom')->can('asignaciones.propias');
+
+    Route::prefix('school-imports')->middleware('can:importaciones.ver')->group(function () {
+        Route::get('templates/{type}', [SchoolImportController::class, 'template']);
+        Route::post('{type}', [SchoolImportController::class, 'store'])->middleware('throttle:10,1');
+        Route::get('{key}', [SchoolImportController::class, 'show'])->whereUuid('key');
+    });
 
     Route::prefix('bulk-enrollments')
         ->middleware(['can:matriculas.ver', 'can:matriculas.gestionar', 'can:matriculas.masiva'])

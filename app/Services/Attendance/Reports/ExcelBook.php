@@ -50,7 +50,7 @@ final class ExcelBook
         return '<c r="'.$ref.'" s="'.$style.'" t="inlineStr"><is><t xml:space="preserve">'.$this->escape((string) $v).'</t></is></c>';
     }
 
-    public function sheet(string $name, array $headers, iterable $rows, array $widths = [], int $freeze = 0): void
+    public function sheet(string $name, array $headers, iterable $rows, array $widths = [], int $freeze = 0, ?array $inputLists = null): void
     {
         $last = $this->column(count($headers));
         $pane = $freeze ? 'bottomRight' : 'bottomLeft';
@@ -58,7 +58,7 @@ final class ExcelBook
         foreach ($headers as $i => $label) {
             $n = $i + 1;
             $width = $widths[$i] ?? max(14, mb_strlen($label) + 4);
-            $xml .= '<col min="'.$n.'" max="'.$n.'" width="'.$width.'" customWidth="1"/>';
+            $xml .= '<col min="'.$n.'" max="'.$n.'" width="'.$width.'" customWidth="1"'.($inputLists !== null ? ' style="11"' : '').'/>';
         }
         $xml .= '</cols><sheetData>';
         foreach ([$this->institution, $this->title.'  ·  '.$name, $this->period] as $i => $text) {
@@ -91,7 +91,16 @@ final class ExcelBook
         for ($i = 1; $i <= 3; $i++) {
             $xml .= '<mergeCell ref="A'.$i.':'.$last.$i.'"/>';
         }
-        $this->sheets[$name] = $xml.'</mergeCells><pageSetup orientation="landscape" fitToWidth="1" fitToHeight="0"/></worksheet>';
+        $xml .= '</mergeCells>';
+        if ($inputLists) {
+            $xml .= '<dataValidations count="'.count($inputLists).'">';
+            foreach ($inputLists as $index => $options) {
+                $col = $this->column($index + 1);
+                $xml .= '<dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="'.$col.'5:'.$col.'5004"><formula1>"'.$this->escape(implode(',', $options)).'"</formula1></dataValidation>';
+            }
+            $xml .= '</dataValidations>';
+        }
+        $this->sheets[$name] = $xml.'<pageSetup orientation="landscape" fitToWidth="1" fitToHeight="0"/></worksheet>';
     }
 
     private function styles(): string
@@ -104,8 +113,8 @@ final class ExcelBook
         foreach (['182E53', '4046A8', 'E8EEFA', '11736D', 'F1F6FC'] as $color) {
             $xml .= '<fill><patternFill patternType="solid"><fgColor rgb="FF'.$color.'"/><bgColor indexed="64"/></patternFill></fill>';
         }
-        $xml .= '</fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="11">';
-        foreach ([[0, 0, 0], [1, 2, 0], [2, 3, 0], [3, 4, 0], [2, 5, 0], [0, 6, 0], [0, 0, 0], [0, 6, 10], [0, 0, 10], [0, 6, 164], [0, 0, 164]] as [$font,$fill,$format]) {
+        $xml .= '</fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="12">';
+        foreach ([[0, 0, 0], [1, 2, 0], [2, 3, 0], [3, 4, 0], [2, 5, 0], [0, 6, 0], [0, 0, 0], [0, 6, 10], [0, 0, 10], [0, 6, 164], [0, 0, 164], [0, 0, 49]] as [$font,$fill,$format]) {
             $xml .= '<xf xfId="0" fontId="'.$font.'" fillId="'.$fill.'" borderId="0" numFmtId="'.$format.'" applyNumberFormat="1" applyFill="1" applyFont="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>';
         }
 
