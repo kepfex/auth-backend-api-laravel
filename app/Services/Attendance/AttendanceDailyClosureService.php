@@ -29,21 +29,54 @@ final class AttendanceDailyClosureService
         if ($actor !== null && (! $actor->exists || ! $actor->getKey())) {
             throw new InvalidArgumentException('Se requiere un usuario registrado.');
         }
+
+        return $this->execute($date, $classroomId, $actor, $actor ? 'manual' : 'automatic');
+    }
+
+    public function closeFromConsole(CarbonInterface $date, ?int $classroomId = null): DailyClosureSummary
+    {
+        return $this->execute($date, $classroomId, null, 'console');
+    }
+
+    public function preview(CarbonInterface $date, ?int $classroomId = null): DailyClosureSummary
+    {
+        $day = CarbonImmutable::parse($date->toDateString(), config('app.timezone'));
+        $cutoff = CarbonImmutable::now(config('app.timezone'));
+        $summary = new DailyClosureSummary($day->toDateString(), $classroomId);
+        foreach ($this->candidates($summary) as $candidate) {
+            try {
+                $result = $this->process($candidate, $day, $cutoff, null, null);
+                $summary->record($candidate->id, $result);
+            } catch (Throwable $error) {
+                report($error);
+                $summary->failed($candidate->id);
+            }
+        }
+
+        return $summary;
+    }
+
+    private function candidates(DailyClosureSummary $summary): iterable
+    {
+        return Enrollment::query()->select('id', 'grade_section_id')
+            ->whereHas('academicYear', fn ($q) => $q->whereDate('start_date', '<=', $summary->date)
+                ->whereDate('end_date', '>=', $summary->date))
+            ->when($summary->classroomId !== null, fn ($q) => $q->where('grade_section_id', $summary->classroomId))
+            ->lazyById(100);
+    }
+
+    private function execute(CarbonInterface $date, ?int $classroomId, ?User $actor, string $source): DailyClosureSummary
+    {
         $day = CarbonImmutable::parse($date->toDateString(), config('app.timezone'));
         $cutoff = CarbonImmutable::now(config('app.timezone'));
         $startNs = hrtime(true);
-        $runId = $this->audit->start($day->toDateString(), $classroomId, $actor, $cutoff);
+        $runId = $this->audit->start($day->toDateString(), $classroomId, $actor, $cutoff, $source);
         $summary = new DailyClosureSummary($day->toDateString(), $classroomId, $runId);
         try {
-            $candidates = Enrollment::query()->select('id', 'grade_section_id')
-                ->whereHas('academicYear', fn ($q) => $q->whereDate('start_date', '<=', $summary->date)
-                    ->whereDate('end_date', '>=', $summary->date))
-                ->when($classroomId !== null, fn ($q) => $q->where('grade_section_id', $classroomId));
-
-            foreach ($candidates->lazyById(100) as $candidate) {
+            foreach ($this->candidates($summary) as $candidate) {
                 try {
-                    $outcome = DB::transaction(function () use ($candidate, $day, $cutoff, $actor, $runId) {
-                        $result = $this->process($candidate->id, $day, $cutoff, $candidate->grade_section_id, $actor);
+                    $outcome = DB::transaction(function () use ($candidate, $day, $cutoff, $actor, $runId, $source) {
+                        $result = $this->process($candidate, $day, $cutoff, $actor, $source);
                         $this->audit->record($runId, $candidate, $result);
 
                         return $result;
@@ -72,26 +105,31 @@ final class AttendanceDailyClosureService
     }
 
     private function process(
-        int $id, CarbonImmutable $date, CarbonImmutable $cutoff, ?int $classroomId, ?User $actor
+        Enrollment $candidate, CarbonImmutable $date, CarbonImmutable $cutoff, ?User $actor, ?string $source
     ): AttendanceDayStatus|string {
-        $enrollment = Enrollment::query()->lockForUpdate()->find($id);
-        if (! $enrollment || ($classroomId !== null && $enrollment->grade_section_id !== $classroomId)) {
+        $write = $source !== null;
+        $enrollment = Enrollment::query()->when($write, fn ($q) => $q->lockForUpdate())->find($candidate->id);
+        if (! $enrollment || $enrollment->grade_section_id !== $candidate->grade_section_id) {
             return 'enrollment_changed';
         }
         $decision = $this->policy->assess($enrollment, $date, $cutoff);
         if (! $decision->ready()) {
             return $decision->reason;
         }
-        $day = $enrollment->attendanceDays()->whereDate('date', $date->toDateString())->lockForUpdate()->first();
+        $day = $enrollment->attendanceDays()->whereDate('date', $date->toDateString())->when($write, fn ($q) => $q->lockForUpdate())->first();
         if ($day?->isClosed()) {
             return 'already_closed';
         }
         if ($day && $day->attendance_schedule_id !== $decision->scheduleId) {
             return 'schedule_conflict';
         }
-        if ($day && ! $this->consistentMarks($day, $decision->expectedEvents)) {
+        if ($day && ! $this->consistentMarks($day, $decision->expectedEvents, $write)) {
             return 'marks_review';
         }
+        if (! $write) {
+            return $day ? $this->statuses->calculate($day, finalize: true) : AttendanceDayStatus::Absent;
+        }
+
         $day ??= $enrollment->attendanceDays()->create([
             'date' => $date->toDateString(),
             'attendance_schedule_id' => $decision->scheduleId,
@@ -103,7 +141,7 @@ final class AttendanceDailyClosureService
         }
         $day->forceFill([
             'closed_at' => now(),
-            'closure_source' => $actor ? 'manual' : 'automatic',
+            'closure_source' => $source,
             'closed_by_user_id' => $actor?->getKey(),
         ]);
         if (! $day->save()) {
@@ -113,11 +151,11 @@ final class AttendanceDailyClosureService
         return $day->status;
     }
 
-    private function consistentMarks(AttendanceDay $day, int $expected): bool
+    private function consistentMarks(AttendanceDay $day, int $expected, bool $write): bool
     {
         // Una marca sin evento nunca debe convertirse silenciosamente en ausencia.
         $events = $day->schedule->events->where('day_of_week.value', $day->date->dayOfWeekIso)->keyBy('id');
-        $marks = $day->marks()->lockForUpdate()->get();
+        $marks = $day->marks()->when($write, fn ($q) => $q->lockForUpdate())->get();
         if ($events->count() !== $expected || ($marks->isEmpty()
             && in_array($day->status, [AttendanceDayStatus::Present, AttendanceDayStatus::Partial], true))) {
             return false;

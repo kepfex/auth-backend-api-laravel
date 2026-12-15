@@ -13,12 +13,12 @@ use RuntimeException;
 
 final class AttendanceClosureAudit
 {
-    public function start(string $date, ?int $classroomId, ?User $actor, CarbonImmutable $start): int
+    public function start(string $date, ?int $classroomId, ?User $actor, CarbonImmutable $start, string $source): int
     {
         return AttendanceClosureRun::query()->insertGetId([
             'attendance_date' => $date,
             'grade_section_id' => $classroomId,
-            'source' => $actor ? 'manual' : 'automatic',
+            'source' => $source,
             'executed_by_user_id' => $actor?->getKey(),
             'started_at' => $start->format('Y-m-d H:i:s.v'),
             'status' => 'running',

@@ -14,6 +14,7 @@ use App\Models\User;
 use App\Services\Attendance\AttendanceDailyClosureService;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Tests\TestCase;
 
@@ -352,5 +353,113 @@ class AttendanceDailyClosureTest extends TestCase
         $this->assertSame(1, $run->absent_count);
         $this->assertCount(1, $run->items);
         $this->assertDatabaseCount('attendance_days', 1);
+    }
+
+    public function test_console_preview_uses_only_reads_and_matches_real_results(): void
+    {
+        $full = $this->marked(2);
+        $this->marked(1);
+        $this->enroll();
+        $this->enroll()->update(['status' => 'retirado']);
+        $this->enroll()->update(['enrollment_date' => '2026-12-11']);
+        $db = DB::connection();
+        $db->flushQueryLog();
+        $db->enableQueryLog();
+        try {
+            $preview = $this->service->preview($this->date);
+            $this->artisan('attendance:close', ['--dry-run' => true])
+                ->expectsOutputToContain('SIMULACIÓN · 2026-12-10 · Toda la institución')
+                ->expectsOutputToContain('Revisar matrícula (enrollment_review) · 1')
+                ->expectsOutputToContain('sin guardar jornadas ni historial')
+                ->assertSuccessful();
+            $queries = array_column($db->getQueryLog(), 'query');
+        } finally {
+            $db->disableQueryLog();
+        }
+        $this->assertNotEmpty($queries);
+        $this->assertSame([], array_values(array_filter($queries, fn ($sql) => ! preg_match('/^select /i', $sql)
+            || stripos($sql, 'for update') !== false)));
+        $this->assertNull($preview->runId);
+        $this->assertDatabaseCount('attendance_days', 2);
+        $this->assertDatabaseCount('attendance_closure_runs', 0);
+        $this->assertDatabaseCount('attendance_closure_items', 0);
+        $this->assertSame('pending', $full->fresh()->status->value);
+        $this->assertSame([1, 1, 1, 2], [$preview->present, $preview->partial, $preview->absent, $preview->skipped]);
+        $actual = $this->service->closeFromConsole($this->date);
+        foreach (['evaluated', 'present', 'partial', 'absent', 'skipped', 'skippedByReason', 'issues', 'failedIds'] as $key) {
+            $this->assertSame($preview->$key, $actual->$key, $key);
+        }
+        Queue::assertNothingPushed();
+    }
+
+    public function test_console_confirmation_and_repeat_keep_console_origin(): void
+    {
+        $this->enroll();
+        $options = ['--date' => '2026-12-10', '--classroom' => (string) $this->room->id];
+        $question = 'Se guardarán los cierres y su auditoría. ¿Continuar?';
+        $this->artisan('attendance:close', $options)->expectsConfirmation($question, 'no')->assertFailed();
+        $this->assertDatabaseCount('attendance_closure_runs', 0);
+        $this->assertDatabaseCount('attendance_days', 0);
+        $this->artisan('attendance:close', $options)->expectsConfirmation($question, 'yes')
+            ->expectsOutputToContain('CIERRE REAL · 2026-12-10 · Aula #'.$this->room->id)
+            ->expectsOutputToContain('Ejecución #')->assertSuccessful();
+        $this->assertDatabaseHas('attendance_days', ['closure_source' => 'console', 'closed_by_user_id' => null]);
+        $this->assertDatabaseHas('attendance_closure_runs', [
+            'source' => 'console', 'grade_section_id' => $this->room->id, 'executed_by_user_id' => null,
+        ]);
+        $this->artisan('attendance:close', $options + ['--dry-run' => true])
+            ->expectsOutputToContain('Jornada ya cerrada (already_closed) · 1')->assertSuccessful();
+        $this->assertDatabaseCount('attendance_closure_runs', 1);
+        $this->artisan('attendance:close', $options + ['--force' => true])->assertSuccessful();
+        $this->assertDatabaseCount('attendance_days', 1);
+        $this->assertDatabaseCount('attendance_closure_runs', 2);
+    }
+
+    public function test_console_invalid_options_never_widen_scope_or_write(): void
+    {
+        $this->enroll();
+        foreach ([
+            ['--date' => '2026-12-11'], ['--date' => '2026-02-29'], ['--date' => '2026-1-2'],
+            ['--date' => ''], ['--classroom' => ''], ['--classroom' => '0'], ['--classroom' => '-1'],
+            ['--classroom' => '1x'], ['--classroom' => '9999999'], ['--dry-run' => true],
+        ] as $options) {
+            $this->artisan('attendance:close', $options + ['--force' => true])->assertExitCode(2);
+        }
+        $this->assertDatabaseCount('attendance_days', 0);
+        $this->assertDatabaseCount('attendance_closure_runs', 0);
+    }
+
+    public function test_console_force_respects_time_and_classroom_scope(): void
+    {
+        $this->enroll();
+        $other = GradeSection::where('academic_year_id', $this->room->academic_year_id)
+            ->where('id', '!=', $this->room->id)->firstOrFail();
+        $this->enroll($other);
+        $this->travelTo($this->date->setTime(12, 0));
+        $this->artisan('attendance:close', ['--classroom' => $this->room->id, '--force' => true])
+            ->expectsOutputToContain('(waiting) · 1')->assertSuccessful();
+        $this->assertDatabaseCount('attendance_days', 0);
+        $this->assertDatabaseHas('attendance_closure_runs', ['total_enrollments' => 1, 'skipped_count' => 1]);
+    }
+
+    public function test_console_fails_on_individual_errors_and_prints_run_number(): void
+    {
+        $this->enroll();
+        AttendanceDay::saving(fn () => throw new \RuntimeException('Fallo controlado'));
+        $this->artisan('attendance:close', ['--force' => true])
+            ->expectsOutputToContain('Matrículas fallidas')->expectsOutputToContain('Ejecución #')->assertExitCode(1);
+        $this->assertDatabaseHas('attendance_closure_runs', ['status' => 'completed_with_errors', 'failed_count' => 1]);
+    }
+
+    public function test_console_preview_past_date_respects_no_events_and_unmatched_marks(): void
+    {
+        $day = $this->marked(1);
+        $day->marks()->update(['attendance_schedule_event_id' => null, 'status' => 'unmatched']);
+        $this->artisan('attendance:close', ['--date' => '2026-12-09', '--dry-run' => true])
+            ->expectsOutputToContain('(no_events) · 1')->assertSuccessful();
+        $this->artisan('attendance:close', ['--dry-run' => true])
+            ->expectsOutputToContain('(marks_review) · 1')->assertSuccessful();
+        $this->assertDatabaseCount('attendance_closure_runs', 0);
+        $this->assertFalse($day->fresh()->isClosed());
     }
 }

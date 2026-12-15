@@ -5,23 +5,6 @@ namespace App\Services\Attendance;
 use App\Enums\AttendanceDayStatus;
 use App\Models\AttendanceDay;
 
-// Ahora necesitamos convertir:
-    /*
-    1 de 4 marcaciones
-    2 de 4
-    4 de 4
-    */
-
-    // Obtendremos:
-    /*
-    0/4 → pending
-    1/4 → partial
-    2/4 → partial
-    3/4 → partial
-    4/4 → present
-    */
-// y cuando en el futuro finalicemos el día: 0/4 → absent
-
 class AttendanceDayStatusService
 {
     public function recalculate(
@@ -32,116 +15,33 @@ class AttendanceDayStatusService
             return $attendanceDay;
         }
 
-        $attendanceDay->loadMissing([
-            'schedule.events',
-        ]);
+        return $this->setStatus($attendanceDay, $this->calculate($attendanceDay, $finalize));
+    }
 
-        $weekday =
-            $attendanceDay
-                ->date
-                ->dayOfWeekIso;
-
-        /*
-        |--------------------------------------------------------------------------
-        | Eventos que realmente correspondían a ese día
-        |--------------------------------------------------------------------------
-        */
-
-        $expectedEventIds =
-            $attendanceDay
-                ->schedule
-                ->events
-                ->filter(
-                    fn ($event) =>
-                        $event->day_of_week->value ===
-                        $weekday
-                )
-                ->pluck('id');
-
-        $expectedCount =
-            $expectedEventIds->count();
-
-        /*
-        |--------------------------------------------------------------------------
-        | Caso excepcional: el horario no tiene eventos ese día
-        |--------------------------------------------------------------------------
-        */
-
-        if ($expectedCount === 0) {
-            return $this->setStatus(
-                $attendanceDay,
-                AttendanceDayStatus::Pending
-            );
+    /** Calcula el estado sin persistirlo, también para la vista previa del cierre. */
+    public function calculate(AttendanceDay $attendanceDay, bool $finalize = false): AttendanceDayStatus
+    {
+        if ($attendanceDay->isClosed()) {
+            return $attendanceDay->status;
         }
 
-        /*
-        |--------------------------------------------------------------------------
-        | Marcaciones válidamente asociadas a eventos esperados
-        |--------------------------------------------------------------------------
-        */
-
-        $matchedCount =
-            $attendanceDay
-                ->marks()
-                ->whereIn(
-                    'attendance_schedule_event_id',
-                    $expectedEventIds
-                )
-                ->count();
-
-        /*
-        |--------------------------------------------------------------------------
-        | Todos los eventos completados
-        |--------------------------------------------------------------------------
-        */
-
-        if (
-            $matchedCount >=
-            $expectedCount
-        ) {
-            return $this->setStatus(
-                $attendanceDay,
-                AttendanceDayStatus::Present
-            );
+        $attendanceDay->loadMissing('schedule.events');
+        $weekday = $attendanceDay->date->dayOfWeekIso;
+        $expected = $attendanceDay->schedule->events
+            ->filter(fn ($event) => $event->day_of_week->value === $weekday)
+            ->pluck('id');
+        if ($expected->isEmpty()) {
+            return AttendanceDayStatus::Pending;
         }
 
-        /*
-        |--------------------------------------------------------------------------
-        | Existe al menos una marcación
-        |--------------------------------------------------------------------------
-        */
+        $matched = $attendanceDay->marks()->whereIn('attendance_schedule_event_id', $expected)->count();
 
-        if ($matchedCount > 0) {
-            return $this->setStatus(
-                $attendanceDay,
-                AttendanceDayStatus::Partial
-            );
-        }
-
-        /*
-        |--------------------------------------------------------------------------
-        | Finalización del día
-        |--------------------------------------------------------------------------
-        |
-        | Si terminó la jornada y no hubo ninguna marcación:
-        |
-        | absent
-        |
-        | Todavía NO automatizamos el cierre diario.
-        |
-        */
-
-        if ($finalize) {
-            return $this->setStatus(
-                $attendanceDay,
-                AttendanceDayStatus::Absent
-            );
-        }
-
-        return $this->setStatus(
-            $attendanceDay,
-            AttendanceDayStatus::Pending
-        );
+        return match (true) {
+            $matched >= $expected->count() => AttendanceDayStatus::Present,
+            $matched > 0 => AttendanceDayStatus::Partial,
+            $finalize => AttendanceDayStatus::Absent,
+            default => AttendanceDayStatus::Pending,
+        };
     }
 
     public function finalize(
