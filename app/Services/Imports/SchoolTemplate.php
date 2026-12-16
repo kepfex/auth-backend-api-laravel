@@ -60,7 +60,10 @@ final class SchoolTemplate
         $book = new ExcelBook(InstitutionSetting::value('name') ?: 'Gestión escolar', 'Carga de datos', 'Desde la fila 5  ·  * Obligatorio  ·  Fechas AAAA-MM-DD  ·  Solo valores');
         foreach (self::TYPES[$type] as $sheet) {
             $headers = self::headers($sheet);
-            $book->sheet($sheet, $headers, [], [22, 23, 25, 25, 25, 21, 24, 23, 34, 38], 2, self::lists($sheet));
+            $instructions = $sheet === 'Vinculaciones'
+                ? 'Desde la fila 5  ·  Parentesco (E)  ·  '.implode(', ', GuardianRelationship::values())
+                : null;
+            $book->sheet($sheet, $headers, [], [22, 23, 25, 25, 25, 21, 24, 23, 34, 38], 2, self::lists($sheet), $instructions);
         }
         if (in_array('Matriculas', self::TYPES[$type], true)) {
             $book->sheet('Aulas', ['Año', 'Nivel', 'Grado', 'Sección', 'Turno'], self::rooms(), [18, 24, 26, 26, 26]);

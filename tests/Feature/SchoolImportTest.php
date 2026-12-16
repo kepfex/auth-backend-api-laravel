@@ -80,6 +80,42 @@ class SchoolImportTest extends TestCase
         return $this->postJson(self::API.$type, ['file' => $file])->assertStatus(202)->json('data.key');
     }
 
+    public function test_father_is_available_in_catalog_and_both_excel_dropdowns(): void
+    {
+        $this->login();
+        $this->getJson('/api/catalogs/guardian-relationships')->assertOk()
+            ->assertJsonFragment(['value' => 'padre', 'label' => 'Padre']);
+        $values = \App\Enums\GuardianRelationship::values();
+        $this->assertContains('padre', $values);
+        foreach (['links' => 1, 'integral' => 3] as $type => $index) {
+            $this->file([], $type, function (ZipArchive $zip) use ($index, $values) {
+                $xml = $zip->getFromName("xl/worksheets/sheet{$index}.xml");
+                $this->assertStringContainsString('Parentesco (E)  ·  '.implode(', ', $values), $xml);
+                $this->assertStringContainsString('sqref="E5:E5004"><formula1>"'.implode(',', $values).'"</formula1>', $xml);
+            });
+        }
+    }
+
+    public function test_links_import_accepts_father_with_mixed_case_and_keeps_one_link(): void
+    {
+        $this->login();
+        foreach (['students' => '00000001', 'guardians' => '00000003'] as $type => $doc) {
+            $file = $this->file([[['DNI', $doc, 'José', 'Ejemplo', 'Prueba']]], $type);
+            $this->confirm($this->upload($file, $type))->assertJsonPath('data.status', 'completed');
+        }
+        foreach (['Padre', 'PADRE', 'padre', 'desconocido'] as $value) {
+            $file = $this->file([[['DNI', '00000001', 'DNI', '00000003', $value, 'Sí', 'Sí']]], 'links');
+            $key = $this->upload($file, 'links');
+            if ($value === 'desconocido') {
+                $this->getJson(self::API.$key)->assertJsonPath('data.status', 'needs_review');
+            } else {
+                $this->confirm($key)->assertJsonPath('data.status', 'completed');
+            }
+        }
+        $this->assertDatabaseCount('student_guardians', 1);
+        $this->assertDatabaseHas('student_guardians', ['relationship' => 'padre']);
+    }
+
     public function test_templates_require_specific_permissions_and_text_format(): void
     {
         $path = self::API.'templates/';

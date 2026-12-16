@@ -33,6 +33,9 @@ final class RowChecks
                 $errors[] = 'Falta '.rtrim($label, '*').'.';
             }
         }
+        if ($sheet === 'Vinculaciones') {
+            $row[4] = mb_strtolower(trim($row[4]));
+        }
         foreach (SchoolTemplate::lists($sheet) as $i => $list) {
             if ($row[$i] !== '' && ! in_array($row[$i], $list, true)) {
                 $errors[] = 'Valor no permitido en '.rtrim($headers[$i], '*').'.';

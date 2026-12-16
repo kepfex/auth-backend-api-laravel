@@ -50,7 +50,7 @@ final class ExcelBook
         return '<c r="'.$ref.'" s="'.$style.'" t="inlineStr"><is><t xml:space="preserve">'.$this->escape((string) $v).'</t></is></c>';
     }
 
-    public function sheet(string $name, array $headers, iterable $rows, array $widths = [], int $freeze = 0, ?array $inputLists = null): void
+    public function sheet(string $name, array $headers, iterable $rows, array $widths = [], int $freeze = 0, ?array $inputLists = null, ?string $instructions = null): void
     {
         $last = $this->column(count($headers));
         $pane = $freeze ? 'bottomRight' : 'bottomLeft';
@@ -61,7 +61,7 @@ final class ExcelBook
             $xml .= '<col min="'.$n.'" max="'.$n.'" width="'.$width.'" customWidth="1"'.($inputLists !== null ? ' style="11"' : '').'/>';
         }
         $xml .= '</cols><sheetData>';
-        foreach ([$this->institution, $this->title.'  ·  '.$name, $this->period] as $i => $text) {
+        foreach ([$this->institution, $this->title.'  ·  '.$name, $instructions ?? $this->period] as $i => $text) {
             $r = $i + 1;
             $xml .= '<row r="'.$r.'" ht="26" customHeight="1">'.$this->cell('A'.$r, $text, $r).'</row>';
         }
