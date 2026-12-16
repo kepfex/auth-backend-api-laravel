@@ -12,6 +12,19 @@ class Student extends Model
 {
     protected $fillable = ['person_id', 'student_code', 'status'];
 
+    protected $hidden = ['photo_path', 'photo_thumbnail_path', 'photo_updated_at'];
+
+    protected $casts = ['photo_updated_at' => 'datetime'];
+
+    public function photoInfo(): array
+    {
+        return [
+            'has_photo' => (bool) $this->photo_path,
+            'photo_version' => $this->photo_path ? hash('sha256', $this->photo_path) : null,
+            'photo_updated_at' => $this->photo_updated_at?->toISOString(),
+        ];
+    }
+
     // Relación con la tabla persons
     public function person(): BelongsTo
     {

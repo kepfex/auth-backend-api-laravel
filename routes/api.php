@@ -35,6 +35,7 @@ use App\Http\Controllers\Api\PersonController;
 use App\Http\Controllers\Api\QrCardController;
 use App\Http\Controllers\Api\SchoolImportController;
 use App\Http\Controllers\Api\StudentController;
+use App\Http\Controllers\Api\StudentPhotoController;
 use App\Http\Controllers\Api\StudentGuardianController;
 use App\Http\Controllers\Api\RoleMatrixController;
 use Illuminate\Support\Facades\Route;
@@ -179,6 +180,12 @@ Route::middleware(['auth:api', 'account.active'])->group(function () {
         ->only(['store', 'update'])->middleware('can:apoderados.gestionar');
 
     Route::prefix('students/{student}')->group(function () {
+        Route::middleware('can:estudiantes.ver')->group(function () {
+            Route::get('photo', [StudentPhotoController::class, 'show']);
+            Route::get('photo/thumbnail', [StudentPhotoController::class, 'thumbnail']);
+            Route::post('photo', [StudentPhotoController::class, 'store'])->can('estudiantes.editar');
+            Route::delete('photo', [StudentPhotoController::class, 'destroy'])->can('estudiantes.editar');
+        });
         Route::get('guardians', [StudentGuardianController::class, 'index'])->can('apoderados.ver');
         Route::middleware('can:apoderados.gestionar')->group(function () {
             Route::post('guardians', [StudentGuardianController::class, 'store']);
