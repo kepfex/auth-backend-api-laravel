@@ -127,4 +127,28 @@ class StudentPhotoTest extends TestCase
         $this->assertEmpty(Storage::disk('local')->allFiles());
         $this->assertNull($this->student->refresh()->photo_path);
     }
+
+    public function test_filters_photo_before_pagination_and_combines_search_and_status(): void
+    {
+        $this->actingAs($this->admin, 'api');
+        $this->student->forceFill(['photo_path' => 'private/example.jpg'])->save();
+        foreach (['activo', 'inactivo'] as $i => $status) {
+            $person = Person::create([
+                'document_type' => 'DNI', 'document_number' => '0000002'.$i,
+                'first_names' => 'Luis', 'paternal_surname' => 'Paz', 'maternal_surname' => 'Gil',
+            ]);
+            Student::create(['person_id' => $person->id, 'student_code' => 'A260000'.($i + 2), 'status' => $status]);
+        }
+
+        $this->getJson('/api/students')->assertOk()->assertJsonPath('meta.total', 3);
+        $this->getJson('/api/students?has_photo=1&per_page=1')->assertOk()
+            ->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $this->student->id)
+            ->assertJsonPath('data.0.has_photo', true)->assertJsonMissingPath('data.0.photo_path');
+        $this->getJson('/api/students?has_photo=0&per_page=1&page=2')->assertOk()
+            ->assertJsonPath('meta.total', 2)->assertJsonPath('data.0.has_photo', false);
+        $this->getJson('/api/students?has_photo=0&search=Luis&status=activo')->assertOk()
+            ->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.student_code', 'A2600002');
+        $this->getJson('/api/students?has_photo=1&search=Luis')->assertOk()->assertJsonPath('meta.total', 0);
+        $this->getJson('/api/students?has_photo=invalid')->assertUnprocessable()->assertJsonValidationErrors('has_photo');
+    }
 }

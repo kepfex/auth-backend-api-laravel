@@ -32,6 +32,11 @@ class StudentController extends Controller
                 isset($filters['status']),
                 fn($q) => $q->where('status', $filters['status'])
             )
+            ->when(isset($filters['has_photo']), fn ($query) =>
+                $filters['has_photo']
+                    ? $query->whereNotNull('photo_path')
+                    : $query->whereNull('photo_path')
+            )
             ->when($search !== '', fn($q) =>
             $q->where(function ($inner) use ($search) {
                 $inner
