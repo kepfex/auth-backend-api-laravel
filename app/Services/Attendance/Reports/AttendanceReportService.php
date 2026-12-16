@@ -32,11 +32,12 @@ final class AttendanceReportService
         return ['metrics' => $result['metrics'], ...$rows->page()];
     }
 
-    public function individual(User $user, Enrollment $enrollment, string $from, string $to): array
+    public function individual(User $user, Enrollment $enrollment, string $from, string $to, ?int $level = null): array
     {
         $rows = new DailyReportRows([]);
         $result = $this->aggregate($user, [
             'student_id' => $enrollment->student_id, 'academic_year_id' => $enrollment->academic_year_id,
+            ...($level ? ['educational_level_id' => $level] : []),
             'from' => $from, 'to' => $to,
         ], daily: $rows, history: $enrollment);
 

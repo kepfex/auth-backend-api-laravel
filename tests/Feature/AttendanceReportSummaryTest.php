@@ -402,6 +402,21 @@ class AttendanceReportSummaryTest extends TestCase
         return '/api/attendance-reports/individual?'.http_build_query($params + ['academic_year_id' => $this->room->academic_year_id]);
     }
 
+    public function test_individual_report_respects_the_selected_level(): void
+    {
+        $student = $this->marked(2)->enrollment->student_id;
+        $level = $this->room->grade->educational_level_id;
+        $this->getJson($this->individual(['q' => 'ana uno', 'educational_level_id' => $level]))
+            ->assertOk()->assertJsonPath('data.matches.0.id', $student);
+        $this->getJson($this->individual(['q' => 'ana uno', 'educational_level_id' => $level + 1]))
+            ->assertOk()->assertJsonCount(0, 'data.matches');
+        $this->getJson($this->individual(['student_id' => $student, 'educational_level_id' => $level]))
+            ->assertOk()->assertJsonPath('data.profile.id', $student);
+        $this->getJson($this->individual(['student_id' => $student, 'educational_level_id' => $level + 1]))
+            ->assertNotFound();
+        $this->getJson($this->individual(['educational_level_id' => 0]))->assertUnprocessable();
+    }
+
     public function test_individual_search_calendar_history_and_data_minimization(): void
     {
         $full = $this->marked(2);

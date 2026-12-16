@@ -83,6 +83,10 @@ final class AttendanceExport
         if ($report === 'risk') {
             $q += $r['limits'];
         }
+        if ($report === 'individual' && isset($q['educational_level_id'])) {
+            $notes[] = ['Nivel', $data['level_name']];
+            unset($q['educational_level_id']);
+        }
         $notes = [...$notes, ...$this->filters($q, $rooms)];
         if ($report === 'individual') {
             $items = array_values(array_filter($r['days'], fn ($d) => ! $period || str_starts_with($d['date'], $period)));

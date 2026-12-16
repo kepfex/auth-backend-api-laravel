@@ -20,7 +20,7 @@ final class AttendanceIndividualReportController
 {
     public function __invoke(Request $request, AttendanceReportScope $scope, AttendanceReportService $reports): JsonResponse
     {
-        $rules = ['academic_year_id' => 'sometimes|integer|min:1', 'student_id' => 'sometimes|integer|min:1', 'q' => 'sometimes|string|min:2|max:80|prohibits:student_id'];
+        $rules = ['academic_year_id' => 'sometimes|integer|min:1', 'educational_level_id' => 'sometimes|integer|min:1', 'student_id' => 'sometimes|integer|min:1', 'q' => 'sometimes|string|min:2|max:80|prohibits:student_id'];
         if (array_diff_key($request->all(), $rules)) {
             throw ValidationException::withMessages(['filters' => 'Hay filtros no admitidos.']);
         }
@@ -35,11 +35,17 @@ final class AttendanceIndividualReportController
         $periods = $scope->periods($user, 'individual', $from, $to);
         $data = ['years' => $years->map->only(['id', 'name']), 'year_id' => $year?->id, 'scope' => $periods === null ? 'institution' : 'assigned', 'matches' => [], 'profile' => null];
         if ($year && (isset($input['student_id']) || isset($input['q']))) {
+            $level = isset($input['educational_level_id']) ? (int) $input['educational_level_id'] : null;
             $base = Enrollment::where('academic_year_id', $year->id)->whereDate('enrollment_date', '<=', $to)
+                ->when($level, fn ($q) => $q->whereHas('gradeSection.grade',
+                    fn ($grade) => $grade->where('educational_level_id', $level)))
                 ->whereHas('student.person')->with(['student:id,student_code,person_id', 'student.person:id,first_names,paternal_surname,maternal_surname']);
             if (isset($input['student_id'])) {
                 $e = $base->where('student_id', $input['student_id'])->firstOrFail();
-                $history = $reports->individual($user, $e, $from, $to);
+                $history = $reports->individual($user, $e, $from, $to, $level);
+                if ($level && $request->routeIs('attendance.excel', 'attendance.pdf')) {
+                    $data['level_name'] = $e->gradeSection->grade->educationalLevel->name;
+                }
                 $data['profile'] = [...$this->identity($e), 'enrollment_id' => $e->id,
                     'enrolled_on' => $periods === null ? $e->enrollment_date->toDateString() : null,
                     'status' => $periods === null ? $e->status->label() : null, 'photo' => $this->photo($e->student_id), ...$history];
