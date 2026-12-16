@@ -179,6 +179,9 @@ Route::middleware(['auth:api', 'account.active'])->group(function () {
     Route::apiResource('guardians', GuardianController::class)
         ->only(['store', 'update'])->middleware('can:apoderados.gestionar');
 
+    Route::post('attendance/kiosk-photo', [StudentPhotoController::class, 'kiosk'])
+        ->can('estudiantes.ver');
+
     Route::prefix('students/{student}')->group(function () {
         Route::middleware('can:estudiantes.ver')->group(function () {
             Route::get('photo', [StudentPhotoController::class, 'show']);

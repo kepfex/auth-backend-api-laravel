@@ -3,6 +3,8 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Requests\Student\StoreStudentPhotoRequest;
+use App\Enums\QrScanResult;
+use App\Models\QrCard;
 use App\Models\Student;
 use App\Services\Student\StudentPhotoService;
 use Illuminate\Http\JsonResponse;
@@ -20,6 +22,23 @@ final class StudentPhotoController
     public function destroy(Student $student, StudentPhotoService $photos): JsonResponse
     {
         return response()->json(['data' => $photos->change($student, null)->photoInfo()]);
+    }
+
+    // La lectura pública del QR nunca devuelve fotografías ni rutas de archivos.
+    public function kiosk(Request $request): Response
+    {
+        $data = $request->validate(['qr' => ['required', 'uuid']]);
+        $card = QrCard::usable()->where('uuid', $data['qr'])
+            ->whereHas('scans', fn ($query) => $query
+                ->whereIn('result', [QrScanResult::Accepted->value, QrScanResult::Duplicate->value])
+                ->where('scanned_at', '>=', now()->subSeconds(20)))
+            ->with('student')->first();
+        $student = $card?->student;
+        if (!$student?->photo_thumbnail_path) {
+            return response('', 204, ['Cache-Control' => 'private, no-store']);
+        }
+
+        return $this->thumbnail($request, $student);
     }
 
     public function show(Request $request, Student $student): Response

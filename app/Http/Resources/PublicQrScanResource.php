@@ -140,6 +140,9 @@ class PublicQrScanResource extends JsonResource
             'ambiguous_enrollment' =>
             'Existe una inconsistencia en la matrícula.',
 
+            'no_grade_section' => 'La matrícula no tiene un aula asignada.',
+            'inactive_override_schedule' => 'El horario excepcional está inactivo.',
+
             'no_schedule' =>
             'No existe un horario vigente.',
 
