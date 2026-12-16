@@ -27,6 +27,7 @@ use App\Http\Controllers\Api\GuardianSessionController;
 use App\Http\Controllers\Api\GuardianPushDeviceController;
 use App\Http\Controllers\Api\GuardianStudentController;
 use App\Http\Controllers\Api\InstitutionalUserController;
+use App\Http\Controllers\Api\InstitutionLogoController;
 use App\Http\Controllers\Api\InstitutionSettingController;
 use App\Http\Controllers\Api\PositionController;
 use App\Http\Controllers\Api\SectionController;
@@ -70,6 +71,12 @@ Route::middleware(['auth:api', 'account.active'])->group(function () {
     Route::get('institution-settings', [InstitutionSettingController::class, 'show'])
         ->can('configuracion.ver');
     Route::put('institution-settings', [InstitutionSettingController::class, 'update'])
+        ->can('configuracion.gestionar');
+    Route::get('institution-settings/logo', [InstitutionLogoController::class, 'show'])
+        ->can('configuracion.ver');
+    Route::post('institution-settings/logo', [InstitutionLogoController::class, 'store'])
+        ->can('configuracion.gestionar');
+    Route::delete('institution-settings/logo', [InstitutionLogoController::class, 'destroy'])
         ->can('configuracion.gestionar');
     Route::prefix('catalogs')->middleware('can:catalogos.ver')->group(function () {
         Route::get(

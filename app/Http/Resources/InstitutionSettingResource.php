@@ -11,6 +11,8 @@ class InstitutionSettingResource extends JsonResource
     {
         return [
             'id' => $this->id,
+            'logo_version' => $this->resource->logoVersion(),
+            'logo_updated_at' => $this->logo_updated_at?->toISOString(),
             'name' => $this->name,
             'abbreviation' => $this->abbreviation,
             'modular_code' => $this->modular_code,
