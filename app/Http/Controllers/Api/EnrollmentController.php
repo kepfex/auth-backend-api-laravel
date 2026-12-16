@@ -35,6 +35,12 @@ class EnrollmentController extends Controller
         $query = Enrollment::query()
             ->with(self::RELATIONS);
 
+        if (isset($filters['has_photo'])) {
+            $query->whereHas('student', fn ($student) => $filters['has_photo']
+                ? $student->whereNotNull('photo_path')
+                : $student->whereNull('photo_path'));
+        }
+
         /*
         |--------------------------------------------------------------------------
         | Búsqueda de estudiante

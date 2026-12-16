@@ -46,6 +46,33 @@ class EnrollmentFoundationTest extends TestCase
             'student_id' => $student->id, 'enrollment_date' => '2026-03-10'];
     }
 
+    public function test_photo_indicator_and_filter_follow_the_current_student_photo(): void
+    {
+        $service = app(EnrollmentService::class);
+        $item = $service->create($this->data());
+        $item->student->forceFill(['photo_path' => 'private/example.jpg'])->save();
+        for ($i = 0; $i < 6; $i++) {
+            $service->create($this->data());
+        }
+
+        $url = '/api/enrollments?grade_section_id='.$this->room->id.'&per_page=5';
+        $this->getJson($url)->assertOk()->assertJsonPath('meta.total', 7);
+        $this->getJson($url.'&has_photo=1&status=matriculado')->assertOk()
+            ->assertJsonPath('meta.total', 1)->assertJsonPath('data.0.id', $item->id)
+            ->assertJsonPath('data.0.student.has_photo', true)
+            ->assertJsonMissingPath('data.0.student.photo_path')
+            ->assertJsonMissingPath('data.0.student.photo_version')
+            ->assertJsonMissingPath('data.0.student.photo_updated_at');
+        $this->getJson($url.'&has_photo=0&page=2')->assertOk()
+            ->assertJsonPath('meta.total', 6)->assertJsonPath('data.0.student.has_photo', false);
+        $this->getJson($url.'&has_photo=0&search=A2600001')->assertOk()->assertJsonPath('meta.total', 0);
+        $item->student->forceFill(['photo_path' => null])->save();
+        $this->getJson($url.'&has_photo=0&search=A2600001')->assertOk()->assertJsonPath('meta.total', 1);
+        $this->getJson($url.'&has_photo=bad')->assertUnprocessable()->assertJsonValidationErrors('has_photo');
+        $this->actingAs(User::factory()->create(), 'api');
+        $this->getJson($url.'&has_photo=1')->assertForbidden();
+    }
+
     public function test_capacity_is_informational_for_creation_and_classroom_changes(): void
     {
         $this->room->update(['capacity' => 30]);

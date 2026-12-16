@@ -25,6 +25,8 @@ class IndexEnrollmentRequest extends FormRequest
     public function rules(): array
     {
         return [
+            'has_photo' => ['sometimes', 'required', 'boolean'],
+
             'search' => [
                 'nullable',
                 'string',

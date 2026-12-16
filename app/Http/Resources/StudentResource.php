@@ -25,6 +25,7 @@ class StudentResource extends JsonResource
         return [
             'id' => $this->id,
             $this->mergeWhen($request->is('api/students', 'api/students/*'), fn () => $this->resource->photoInfo()),
+            $this->mergeWhen($request->routeIs('enrollments.index'), fn () => ['has_photo' => (bool) $this->photo_path]),
             'person_id' => $this->person_id,
             'student_code' => $this->student_code,
             'status' => $this->status,
