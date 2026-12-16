@@ -50,6 +50,11 @@ final class AttendanceClosureSummaryController
             if ($canList) {
                 $rows[] = [
                     'id' => $room->id,
+                    'grade_id' => $room->grade->id,
+                    'grade' => $room->grade->name,
+                    'level' => $room->grade->educationalLevel->name,
+                    'section' => $room->section->name,
+                    'shift' => $room->shift,
                     'name' => $room->grade->name.' '.$room->section->name.' · '.$room->grade->educationalLevel->name.' · '.$room->shift,
                     'counts' => $counts,
                 ];
