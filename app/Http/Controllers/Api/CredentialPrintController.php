@@ -44,7 +44,8 @@ class CredentialPrintController extends Controller
             ->orderBy('student_id')
             ->get();
 
-        $items = $enrollments->map(function ($enrollment) {
+        $canViewPhotos = $request->user('api')->can('estudiantes.ver');
+        $items = $enrollments->map(function ($enrollment) use ($canViewPhotos) {
             $student = $enrollment->student;
             $person = $student->person;
             $qrCard = $student->qrCard;
@@ -54,6 +55,8 @@ class CredentialPrintController extends Controller
                 'student_id' => $student->id,
                 'student_code' => $student->student_code,
                 'student_status' => $student->status,
+                'has_photo' => $canViewPhotos ? (bool) $student->photo_path : null,
+                'photo_version' => $canViewPhotos ? $student->photoInfo()['photo_version'] : null,
 
                 'full_name' => trim(implode(' ', [
                     $person->paternal_surname,

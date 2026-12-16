@@ -73,6 +73,31 @@ class EnrollmentFoundationTest extends TestCase
         $this->getJson($url.'&has_photo=1')->assertForbidden();
     }
 
+    public function test_credential_print_exposes_only_the_permitted_photo_version(): void
+    {
+        $enrollment = app(EnrollmentService::class)->create($this->data());
+        $student = $enrollment->student;
+        $url = '/api/credential-print/students?academic_year_id='.$this->room->academic_year_id.'&grade_section_id='.$this->room->id;
+        $this->getJson($url)->assertOk()->assertJsonPath('data.students.0.has_photo', false)
+            ->assertJsonPath('data.students.0.photo_version', null);
+        $student->forceFill(['photo_path' => 'private/a.jpg'])->save();
+        $version = $student->photoInfo()['photo_version'];
+        $this->getJson($url)->assertOk()->assertJsonPath('data.students.0.has_photo', true)
+            ->assertJsonPath('data.students.0.photo_version', $version)
+            ->assertJsonMissingPath('data.students.0.photo_path')->assertDontSee('private/a.jpg', false);
+        $student->forceFill(['photo_path' => 'private/b.jpg'])->save();
+        $this->assertNotSame($version, $this->getJson($url)->assertOk()->json('data.students.0.photo_version'));
+        $this->getJson('/api/students/'.$student->id.'/photo?v='.$version)->assertStatus(409);
+
+        $user = User::factory()->create();
+        $this->actingAs($user, 'api');
+        $this->getJson($url)->assertForbidden();
+        $user->givePermissionTo('credenciales.imprimir');
+        $this->getJson($url)->assertOk()->assertJsonPath('data.students.0.has_photo', null)
+            ->assertJsonPath('data.students.0.photo_version', null);
+        $this->getJson('/api/students/'.$student->id.'/photo')->assertForbidden();
+    }
+
     public function test_capacity_is_informational_for_creation_and_classroom_changes(): void
     {
         $this->room->update(['capacity' => 30]);
