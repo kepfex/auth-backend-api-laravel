@@ -24,6 +24,7 @@ class GuardianPushSender
             ->join('persons as p', 'p.id', '=', 'g.person_id')
             ->whereColumn('u.person_id', 'g.person_id')
             ->where('s.expires_at', '>', now())
+            ->where(fn ($q) => $q->whereNull('s.absolute_expires_at')->orWhere('s.absolute_expires_at', '>', now()))
             ->where('u.is_active', true)->where('g.is_active', true)->where('p.is_active', true)
             ->whereNull('g.deleted_at')->whereNull('p.deleted_at');
     }

@@ -27,6 +27,9 @@ class GuardianPushDeviceController extends Controller
                 $digest = hash('sha256', $token);
                 $existing = DB::table('guardian_push_devices')->where('session_id', $session)->first();
                 if ($existing && hash_equals($existing->token_hash, $digest)) {
+                    // Última confirmación del token por la app, no de entrega de avisos.
+                    DB::table('guardian_push_devices')->where('session_id', $session)
+                        ->update(['updated_at' => now()]);
                     return;
                 }
                 DB::table('guardian_push_devices')->updateOrInsert(['session_id' => $session], [
@@ -59,7 +62,9 @@ class GuardianPushDeviceController extends Controller
         abort_unless($id, 403);
         $session = DB::table('guardian_sessions')->where('id', $id)
             ->where('user_id', $guard->id())->where('generation', $payload->get('generation'))
-            ->where('expires_at', '>', now())->lockForUpdate()->first();
+            ->where('expires_at', '>', now())
+            ->where(fn ($q) => $q->whereNull('absolute_expires_at')->orWhere('absolute_expires_at', '>', now()))
+            ->lockForUpdate()->first();
         abort_unless($session, 401);
         abort_unless($session->installation_hash, 412, 'Vuelve a iniciar sesión para vincular el celular.');
         return $id;

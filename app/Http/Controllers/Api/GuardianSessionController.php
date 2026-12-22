@@ -7,6 +7,7 @@ use App\Models\User;
 use App\Services\Auth\AvailableProfilesService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -45,13 +46,20 @@ class GuardianSessionController extends Controller
                 DB::table('guardian_sessions')->where('installation_hash', $installation)->delete();
             }
             $id = (string) Str::uuid();
+            $now = now();
+            $absolute = $installation === null ? null : $now->copy()->addDays(
+                max(1, min(365, (int) config('guardian.sessions.max_days', 365)))
+            );
             DB::table('guardian_sessions')->insert([
                 'id' => $id,
                 'user_id' => $user->id,
                 'guardian_id' => $guardian->id,
                 'generation' => 1,
                 'installation_hash' => $installation,
-                'expires_at' => now()->addMinutes(max(1, (int) config('jwt.refresh_ttl', 20160))),
+                'expires_at' => $absolute === null
+                    ? $now->copy()->addMinutes(max(1, (int) config('jwt.refresh_ttl', 20160)))
+                    : $this->mobileExpiry($now, $absolute),
+                'absolute_expires_at' => $absolute,
             ]);
 
             return $this->issue($user, $id, 1);
@@ -69,8 +77,12 @@ class GuardianSessionController extends Controller
             $session = $query->lockForUpdate()->first();
             abort_unless($session, 401);
 
+            $now = now();
+            $absolute = $session->absolute_expires_at === null
+                ? null : Carbon::parse($session->absolute_expires_at);
             // Devolver la respuesta dentro de la transacción conserva la revocación.
-            if ($old->generation !== $session->generation || now()->gte($session->expires_at)) {
+            if ($old->generation !== $session->generation || $now->gte($session->expires_at)
+                || ($absolute !== null && $now->gte($absolute))) {
                 $query->delete();
                 return response()->json(['message' => 'Sesión inválida.'], 401);
             }
@@ -84,9 +96,21 @@ class GuardianSessionController extends Controller
                 return response()->json(['message' => 'Perfil inactivo.'], 403);
             }
 
-            $query->increment('generation');
+            $changes = ['generation' => $session->generation + 1];
+            if ($absolute !== null) {
+                $changes['expires_at'] = $this->mobileExpiry($now, $absolute);
+            }
+            $query->update($changes);
             return $this->issue($user, $session->id, $session->generation + 1);
         }, 3);
+    }
+
+    private function mobileExpiry(Carbon $now, Carbon $absolute): Carbon
+    {
+        $days = max(1, min(365, (int) config('guardian.sessions.idle_days', 90)));
+        $candidate = $now->copy()->addDays($days);
+
+        return $candidate->lt($absolute) ? $candidate : $absolute;
     }
 
     public function logout(Request $request): JsonResponse

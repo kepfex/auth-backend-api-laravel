@@ -5,9 +5,12 @@ namespace Tests\Feature;
 use App\Models\Guardian;
 use App\Models\Person;
 use App\Models\User;
+use App\Services\Push\FcmCredentials;
+use App\Services\User\InstitutionalUserAccess;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
 class GuardianSessionTest extends TestCase
@@ -20,7 +23,10 @@ class GuardianSessionTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        config(['jwt.secret' => str_repeat('x', 80), 'jwt.refresh_ttl' => 20160]);
+        config([
+            'jwt.secret' => str_repeat('x', 80), 'jwt.ttl' => 60, 'jwt.refresh_ttl' => 20160,
+            'guardian.sessions.idle_days' => 90, 'guardian.sessions.max_days' => 365,
+        ]);
         $person = Person::create([
             'document_type' => 'DNI', 'document_number' => '10000001',
             'first_names' => 'Alex', 'paternal_surname' => 'Mendoza',
@@ -115,6 +121,151 @@ class GuardianSessionTest extends TestCase
         return $this->postJson(self::BASE.'login', [
             'email' => ($user ?? $this->user)->email, 'password' => 'password', 'installation_key' => $key,
         ])->assertOk()->json();
+    }
+
+    public function test_mobile_refresh_extends_inactivity_but_never_absolute_deadline(): void
+    {
+        $start = now()->startOfDay();
+        $this->travelTo($start);
+        $pair = $this->loginInstallation(str_repeat('a', 64));
+        $this->assertSame(3600, $pair['expires_in']);
+        $absolute = $start->copy()->addDays(365);
+        $this->assertDatabaseHas('guardian_sessions', [
+            'expires_at' => $start->copy()->addDays(90)->toDateTimeString(),
+            'absolute_expires_at' => $absolute->toDateTimeString(),
+        ]);
+
+        foreach ([60, 120, 180, 240, 300, 360] as $day) {
+            $this->travelTo($start->copy()->addDays($day));
+            $old = $pair['refresh_token'];
+            $pair = $this->postJson(self::BASE.'refresh', [], $this->bearer($old))->assertOk()->json();
+            $this->assertNotSame($old, $pair['refresh_token']);
+            $this->assertDatabaseHas('guardian_sessions', [
+                'expires_at' => $start->copy()->addDays(min($day + 90, 365))->toDateTimeString(),
+                'absolute_expires_at' => $absolute->toDateTimeString(),
+            ]);
+        }
+        $this->travelTo($absolute);
+        $this->postJson(self::BASE.'refresh', [], $this->bearer($pair['refresh_token']))->assertUnauthorized();
+        $this->assertDatabaseCount('guardian_sessions', 0);
+        $this->assertDatabaseCount('guardian_refresh_tokens', 0);
+        $this->travelBack();
+    }
+
+    public function test_push_is_eligible_after_45_days_but_not_after_90_days_without_refresh(): void
+    {
+        $start = now()->startOfDay();
+        $this->travelTo($start);
+        $pair = $this->loginInstallation(str_repeat('b', 64));
+        $this->putJson(self::DEVICE, ['fcm_token' => 'test-token'], $this->bearer($pair['token']))->assertOk();
+        $this->mock(FcmCredentials::class)->shouldReceive('authorize')->once()
+            ->andReturn(['project' => 'aula-test', 'access' => 'test-access']);
+        Http::preventStrayRequests();
+        Http::fake(['https://fcm.googleapis.com/*' => Http::response(['name' => 'projects/aula-test/messages/123'])]);
+
+        $this->travelTo($start->copy()->addDays(45));
+        $this->artisan('push:test-guardian P2600001')->expectsOutputToContain('Aceptados por FCM: 1')->assertSuccessful();
+
+        $this->travelTo($start->copy()->addDays(90));
+        $this->artisan('push:test-guardian P2600001')->expectsOutputToContain('Elegibles: 0')->assertSuccessful();
+        Http::assertSentCount(1);
+        $this->postJson(self::BASE.'refresh', [], $this->bearer($pair['refresh_token']))->assertUnauthorized();
+        $this->assertDatabaseCount('guardian_push_devices', 0);
+        $this->travelBack();
+    }
+
+    public function test_existing_sessions_without_absolute_deadline_keep_original_fixed_expiry(): void
+    {
+        $start = now()->startOfDay();
+        $this->travelTo($start);
+        $oldInstallation = $this->loginInstallation(str_repeat('c', 64));
+        // Simula una fila conservada por la migración sin ampliar su vigencia.
+        DB::table('guardian_sessions')->update([
+            'absolute_expires_at' => null, 'expires_at' => $start->copy()->addDays(14),
+        ]);
+        $legacy = $this->login();
+        $this->travelTo($start->copy()->addDays(7));
+        foreach ([$oldInstallation, $legacy] as $pair) {
+            $this->postJson(self::BASE.'refresh', [], $this->bearer($pair['refresh_token']))->assertOk();
+        }
+        $this->assertSame(2, DB::table('guardian_sessions')
+            ->whereNull('absolute_expires_at')->where('expires_at', $start->copy()->addDays(14))->count());
+        $this->travelBack();
+    }
+
+    public function test_shorter_absolute_limit_caps_the_initial_mobile_session(): void
+    {
+        config(['guardian.sessions.idle_days' => 90, 'guardian.sessions.max_days' => 30]);
+        $start = now()->startOfDay();
+        $this->travelTo($start);
+        $this->loginInstallation(str_repeat('d', 64));
+        $this->assertDatabaseHas('guardian_sessions', [
+            'expires_at' => $start->copy()->addDays(30)->toDateTimeString(),
+            'absolute_expires_at' => $start->copy()->addDays(30)->toDateTimeString(),
+        ]);
+        $this->travelBack();
+    }
+
+    public function test_password_reset_revokes_mobile_session_and_push_after_several_weeks(): void
+    {
+        $start = now()->startOfDay();
+        $this->travelTo($start);
+        $pair = $this->loginInstallation(str_repeat('e', 64));
+        $this->putJson(self::DEVICE, ['fcm_token' => 'test-token'], $this->bearer($pair['token']))->assertOk();
+        $this->travelTo($start->copy()->addDays(45));
+        app(InstitutionalUserAccess::class)->resetPassword($this->user, 'new-password-123');
+        $this->mock(FcmCredentials::class)->shouldNotReceive('authorize');
+        $this->artisan('push:test-guardian P2600001')->expectsOutputToContain('Elegibles: 0')->assertSuccessful();
+        $this->assertDatabaseCount('guardian_sessions', 0);
+        $this->assertDatabaseCount('guardian_push_devices', 0);
+        $this->postJson(self::BASE.'refresh', [], $this->bearer($pair['refresh_token']))->assertUnauthorized();
+        $this->travelBack();
+    }
+
+    public function test_replay_after_long_mobile_refresh_revokes_the_session_and_device(): void
+    {
+        $start = now()->startOfDay();
+        $this->travelTo($start);
+        $pair = $this->loginInstallation(str_repeat('a', 64));
+        $this->putJson(self::DEVICE, ['fcm_token' => 'test-token'], $this->bearer($pair['token']))->assertOk();
+        $this->travelTo($start->copy()->addDays(45));
+        $new = $this->postJson(self::BASE.'refresh', [], $this->bearer($pair['refresh_token']))->assertOk()->json();
+        $this->assertNotSame($pair['refresh_token'], $new['refresh_token']);
+        $this->assertDatabaseCount('guardian_push_devices', 1);
+        $this->postJson(self::BASE.'refresh', [], $this->bearer($pair['refresh_token']))->assertUnauthorized();
+        $this->assertDatabaseCount('guardian_sessions', 0);
+        $this->assertDatabaseCount('guardian_push_devices', 0);
+        $this->postJson(self::BASE.'refresh', [], $this->bearer($new['refresh_token']))->assertUnauthorized();
+        $this->travelBack();
+    }
+
+    public function test_absolute_expiry_blocks_access_push_and_refresh_even_if_idle_expiry_is_future(): void
+    {
+        $pair = $this->loginInstallation(str_repeat('f', 64));
+        $this->putJson(self::DEVICE, ['fcm_token' => 'test-token'], $this->bearer($pair['token']))->assertOk();
+        DB::table('guardian_sessions')->update(['absolute_expires_at' => now()->subMinute()]);
+        $this->getJson('/api/auth/me', $this->bearer($pair['token']))->assertUnauthorized();
+        $this->mock(FcmCredentials::class)->shouldNotReceive('authorize');
+        $this->artisan('push:test-guardian P2600001')->expectsOutputToContain('Elegibles: 0')->assertSuccessful();
+        $this->postJson(self::BASE.'refresh', [], $this->bearer($pair['refresh_token']))->assertUnauthorized();
+        $this->assertDatabaseCount('guardian_push_devices', 0);
+    }
+
+    public function test_same_token_refreshes_last_confirmation_without_creating_another_device(): void
+    {
+        $start = now()->startOfDay();
+        $this->travelTo($start);
+        $pair = $this->loginInstallation(str_repeat('a', 64));
+        $this->putJson(self::DEVICE, ['fcm_token' => 'test-token'], $this->bearer($pair['token']))->assertOk();
+        $before = DB::table('guardian_push_devices')->first();
+        $this->travelTo($start->copy()->addMinutes(10));
+        $this->putJson(self::DEVICE, ['fcm_token' => 'test-token'], $this->bearer($pair['token']))->assertOk();
+        $this->assertDatabaseCount('guardian_push_devices', 1);
+        $after = DB::table('guardian_push_devices')->first();
+        $this->assertSame($before->created_at, $after->created_at);
+        $this->assertSame($before->fcm_token, $after->fcm_token);
+        $this->assertSame($start->copy()->addMinutes(10)->toDateTimeString(), $after->updated_at);
+        $this->travelBack();
     }
 
     public function test_register_rotate_and_unlink_a_device(): void

@@ -42,6 +42,7 @@ class EnsureActiveAccount
                     ->where('guardian_id', $guardian->id)
                     ->where('generation', $payload->get('generation'))
                     ->where('expires_at', '>', now())
+                    ->where(fn ($q) => $q->whereNull('absolute_expires_at')->orWhere('absolute_expires_at', '>', now()))
                     ->exists();
                 abort_unless($valid, 401);
                 $request->attributes->set('guardian_session', true);

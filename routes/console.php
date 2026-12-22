@@ -9,7 +9,8 @@ Artisan::command('inspire', function () {
 
 \Illuminate\Support\Facades\Schedule::call(function () {
     \Illuminate\Support\Facades\DB::table('guardian_sessions')
-        ->where('expires_at', '<=', now())->delete();
+        ->where('expires_at', '<=', now())
+        ->orWhere('absolute_expires_at', '<=', now())->delete();
 })->daily();
 
 Artisan::command('acceso:rol {email} {rol} {--retirar}', function () {
