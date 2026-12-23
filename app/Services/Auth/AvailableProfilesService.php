@@ -6,6 +6,26 @@ use App\Models\User;
 
 class AvailableProfilesService
 {
+    /** Datos propios de contacto; no incluir documentos, dirección ni fecha de nacimiento. */
+    public function guardianContact(User $user): ?array
+    {
+        $person = $user->person;
+        if (!$person?->is_active || $person->trashed() || !$person->guardian?->is_active) {
+            return null;
+        }
+
+        $name = implode(' ', array_filter(array_map(
+            fn ($part) => trim((string) $part),
+            [$person->first_names, $person->paternal_surname, $person->maternal_surname]
+        ), fn ($part) => $part !== ''));
+
+        return [
+            'full_name' => $name,
+            'phone' => $person->phone,
+            'contact_email' => $person->email,
+        ];
+    }
+
     public function forUser(User $user): array
     {
         $person = $user->person;

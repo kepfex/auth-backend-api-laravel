@@ -5,6 +5,8 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\GuardianStudentResource;
 use App\Models\AttendanceDay;
+use App\Models\AttendanceMark;
+use App\Services\Push\AttendanceNoticeDetails;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Query\Builder;
@@ -73,10 +75,23 @@ class GuardianStudentController extends Controller
         $unread = (clone $query)->whereNull('n.read_at')->count();
         $rows = $query->when($before !== null, fn ($q) => $q->where('n.id', '<', $before))
             ->orderByDesc('n.id')->limit(31)
-            ->get(['n.id', 'sg.student_id', 'n.event', 'n.recorded_at', 'n.read_at']);
+            ->get(['n.id', 'sg.student_id', 'n.attendance_mark_id', 'n.event', 'n.recorded_at', 'n.read_at']);
         $page = $rows->take(30);
+        // Enriquecer solo la página ya autorizada, sin alterar la bandeja ni su paginación.
+        $marks = AttendanceMark::with(AttendanceNoticeDetails::RELATIONS)
+            ->whereIn('id', $page->pluck('attendance_mark_id'))->get()->keyBy('id');
+        $data = $page->map(function ($row) use ($marks) {
+            $mark = $marks->get($row->attendance_mark_id);
+            unset($row->attendance_mark_id);
+            // Comprobar que la marcación corresponde al estudiante del vínculo.
+            if (!$mark || $mark->attendanceDay->enrollment->student_id != $row->student_id) {
+                return (array) $row;
+            }
 
-        return response()->json(['data' => $page, 'unread' => $unread,
+            return [...(array) $row, ...AttendanceNoticeDetails::fromMark($mark)];
+        });
+
+        return response()->json(['data' => $data, 'unread' => $unread,
             'next' => $rows->count() > 30 ? $page->last()->id : null])
             ->header('Cache-Control', 'private, no-store');
     }

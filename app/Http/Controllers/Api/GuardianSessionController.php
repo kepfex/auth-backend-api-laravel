@@ -147,6 +147,7 @@ class GuardianSessionController extends Controller
         return response()->json([
             'email' => $user->email,
             'available_profiles' => $this->profiles->forUser($user),
+            'guardian_profile' => $this->profiles->guardianContact($user),
             'token' => $token,
             'refresh_token' => $secret,
             'expires_in' => $guard->factory()->getTTL() * 60,

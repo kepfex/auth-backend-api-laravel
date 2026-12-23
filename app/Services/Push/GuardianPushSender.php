@@ -48,8 +48,7 @@ class GuardianPushSender
         $student = $mark->attendanceDay->enrollment->student;
         $devices = $this->attendanceDevices($student->id)
             ->where('s.id', $sessionId)->where('g.id', $guardianId);
-        $body = sprintf('%s de %s registrada el %s.',
-            $mark->event_type->label(), $student->student_code, $mark->recorded_at->format('d/m/Y H:i'));
+        $body = AttendanceNoticeDetails::body($mark);
 
         return $this->send($devices, $body);
     }
@@ -77,8 +76,8 @@ class GuardianPushSender
                     ->withoutRedirecting()->connectTimeout(5)->timeout(15)
                     ->post($url, ['message' => [
                         'token' => Crypt::decryptString($device->fcm_token),
-                        'notification' => ['title' => 'Aula Familias', 'body' => $body],
-                        'android' => ['ttl' => '60s'],
+                        'notification' => ['title' => 'Control de Asistencia ACP', 'body' => $body],
+                        'android' => ['ttl' => '60s', 'notification' => ['visibility' => 'PRIVATE']],
                     ]]);
                 if ($response->successful() && is_string($response->json('name')) && $response->json('name') !== '') {
                     $result['accepted']++;

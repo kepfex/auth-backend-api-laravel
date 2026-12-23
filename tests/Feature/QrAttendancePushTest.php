@@ -2,12 +2,16 @@
 
 namespace Tests\Feature;
 
+use App\Enums\AttendanceMarkStatus;
+use App\Enums\AttendanceScheduleEventType;
 use App\Enums\QrScanResult;
+use App\Models\AttendanceMark;
 use App\Models\GradeSection;
 use App\Models\Guardian;
 use App\Models\Person;
 use App\Models\Student;
 use App\Models\User;
+use App\Services\Push\AttendanceNoticeDetails;
 use App\Services\Push\FcmCredentials;
 use App\Services\Qr\QrAttendanceScanService;
 use Carbon\CarbonImmutable;
@@ -123,8 +127,27 @@ class QrAttendancePushTest extends TestCase
         Queue::connection('attendance')->pop()->fire();
         $this->assertEqualsCanonicalizing(['test2', 'second-phone'], Http::recorded()
             ->map(fn($pair) => $pair[0]['message']['token'])->all());
+        $room = $this->student->enrollments()->firstOrFail()->gradeSection;
+        $body = "Entrada de Prueba Uno Dos - {$room->grade->name}  {$room->section->name}. Registrada el 10/12/2026 a las 08:00. Estado: A tiempo.";
         Http::assertSent(fn($request) => $request['message']['token'] === 'test2'
-            && $request['message']['notification']['body'] === 'Entrada de A2600001 registrada el 10/12/2026 08:00.');
+            && $request['message']['notification']['title'] === 'Control de Asistencia ACP'
+            && $request['message']['notification']['body'] === $body
+            && $request['message']['android']['notification']['visibility'] === 'PRIVATE');
+    }
+
+    public function test_notice_text_uses_the_recorded_event_and_schedule_status(): void
+    {
+        app(QrAttendanceScanService::class)->process($this->card);
+        $mark = AttendanceMark::firstOrFail();
+        // Probar la representación de una salida anticipada sin cambiar datos de asistencia.
+        $mark->event_type = AttendanceScheduleEventType::Exit;
+        $mark->status = AttendanceMarkStatus::Early;
+        $mark->recorded_at = CarbonImmutable::parse('2026-12-10 12:30', 'America/Lima');
+        $room = $this->student->enrollments()->firstOrFail()->gradeSection;
+        $this->assertSame(
+            "Salida de Prueba Uno Dos - {$room->grade->name}  {$room->section->name}. Registrada el 10/12/2026 a las 12:30. Estado: Anticipado.",
+            AttendanceNoticeDetails::body($mark)
+        );
     }
 
     public function test_guardian_who_opts_out_while_job_waits_is_skipped(): void
@@ -161,14 +184,15 @@ class QrAttendancePushTest extends TestCase
             auth()->forgetGuards();
             app('tymon.jwt')->unsetToken();
             $token = $this->postJson('/api/mobile/auth/login', [
-                'email' => $guardian->person->user->email, 'password' => 'password',
+                'email' => $guardian->person->user->email,
+                'password' => 'password',
             ])->assertOk()->json('token');
             auth()->forgetGuards();
             app('tymon.jwt')->unsetToken();
-            return ['Authorization' => 'Bearer '.$token];
+            return ['Authorization' => 'Bearer ' . $token];
         };
         $list = '/api/guardian/students/notices';
-        $base = '/api/guardian/students/'.$this->student->id.'/attendance';
+        $base = '/api/guardian/students/' . $this->student->id . '/attendance';
         $this->getJson($list)->assertUnauthorized();
         $headers = $login($owner);
         foreach (['day' => '10', 'week' => '07', 'month' => '01'] as $period => $start) {
@@ -179,7 +203,18 @@ class QrAttendancePushTest extends TestCase
         $this->getJson("$base/day/2026-12-09", $headers)->assertJsonCount(0, 'data');
         $this->getJson("$base/day/2026-12-11", $headers)->assertUnprocessable();
         $this->getJson("$base/day/2026-02-30", $headers)->assertUnprocessable();
-        $id = $this->getJson($list, $headers)->assertOk()->assertJsonPath('unread', 1)->json('data.0.id');
+        $room = $this->student->enrollments()->firstOrFail()->gradeSection;
+        $id = $this->getJson($list, $headers)->assertOk()
+            ->assertJsonPath('unread', 1)
+            ->assertJsonPath('data.0.student_id', $this->student->id)
+            ->assertJsonPath('data.0.student_name', 'Prueba Uno Dos')
+            ->assertJsonPath('data.0.grade', $room->grade->name)
+            ->assertJsonPath('data.0.section', $room->section->name)
+            ->assertJsonPath('data.0.event', 'Entrada')
+            ->assertJsonPath('data.0.status', 'on_time')
+            ->assertJsonPath('data.0.status_label', 'A tiempo')
+            ->assertJsonMissingPath('data.0.attendance_mark_id')
+            ->json('data.0.id');
         $this->getJson("$list/$id", $headers)->assertJsonCount(0, 'data');
         $this->putJson("$list/$id/read", [], $headers)->assertOk();
         $this->putJson("$list/$id/read", [], $headers)->assertOk();

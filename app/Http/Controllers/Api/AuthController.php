@@ -50,11 +50,15 @@ class AuthController extends Controller
             ], 401);
         }
 
-        return response()->json([
+        $mobile = (bool) request()->attributes->get('guardian_session');
+        $response = response()->json([
             ...$user->toArray(),
             'available_profiles' => $profiles->forUser($user),
             ...$this->access($user),
+            ...($mobile ? ['guardian_profile' => $profiles->guardianContact($user)] : []),
         ]);
+
+        return $mobile ? $response->header('Cache-Control', 'private, no-store') : $response;
     }
 
 

@@ -50,6 +50,27 @@ class GuardianSessionTest extends TestCase
         return ['Authorization' => 'Bearer '.$value];
     }
 
+    public function test_mobile_profile_returns_only_own_contact_on_login_me_and_refresh(): void
+    {
+        $this->user->person->update(['phone' => '999000111', 'email' => 'contacto@example.test']);
+        $pair = $this->login();
+        $expected = [
+            'full_name' => 'Alex Mendoza Torres',
+            'phone' => '999000111',
+            'contact_email' => 'contacto@example.test',
+        ];
+        $this->assertSame($expected, $pair['guardian_profile']);
+        $this->getJson('/api/auth/me', $this->bearer($pair['token']))
+            ->assertOk()->assertJsonPath('guardian_profile', $expected);
+        $this->user->person->update(['phone' => null, 'email' => null]);
+        $this->postJson(self::BASE.'refresh', [], $this->bearer($pair['refresh_token']))
+            ->assertOk()
+            ->assertJsonPath('guardian_profile.full_name', 'Alex Mendoza Torres')
+            ->assertJsonPath('guardian_profile.phone', null)
+            ->assertJsonPath('guardian_profile.contact_email', null)
+            ->assertJsonMissingPath('guardian_profile.document_number');
+    }
+
     public function test_rotates_and_rejects_replay_only_on_that_installation(): void
     {
         $a = $this->login();
@@ -110,7 +131,7 @@ class GuardianSessionTest extends TestCase
         $jwt = $this->postJson('/api/auth/login', [
             'email' => $this->user->email, 'password' => 'password',
         ])->assertOk()->assertJsonMissingPath('refresh_token')->json('token');
-        $this->getJson('/api/auth/me', $this->bearer($jwt))->assertOk();
+        $this->getJson('/api/auth/me', $this->bearer($jwt))->assertOk()->assertJsonMissingPath('guardian_profile');
         $this->assertDatabaseCount('guardian_sessions', 0);
     }
 
